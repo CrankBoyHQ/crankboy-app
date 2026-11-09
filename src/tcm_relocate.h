@@ -14,6 +14,7 @@
 #if ITCM_CORE
 extern intptr_t core_itcm_offset;
 extern intptr_t core_itcm_offset_batch;
+extern intptr_t core_itcm_offset_cb;
 #endif
 
 // Resolve a core A/B block function pointer through its relocation offset

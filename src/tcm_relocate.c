@@ -31,8 +31,10 @@ intptr_t pgb_apu_sample_gen_reloc_offset = 0;
 // runtime deltas consumed by the emulator core (see peanut_gb.h).
 static void* core_itcm_reloc = NULL;
 static void* core_itcm_reloc_batch = NULL;
+static void* core_itcm_reloc_cb = NULL;
 intptr_t core_itcm_offset = 0;
 intptr_t core_itcm_offset_batch = 0;
+intptr_t core_itcm_offset_cb = 0;
 
 // DTCM snapshot of the main pool (gb struct) taken on lock/menu, restored on
 // resume so system writes into DTCM can't corrupt emulator state.
@@ -43,11 +45,15 @@ extern char __itcm_dmg_end[];
 extern char __itcm_dmg_a_end[];
 extern char __itcm_dmg_batch_start[];
 extern char __itcm_dmg_batch_end[];
+extern char __itcm_dmg_cb_start[];
+extern char __itcm_dmg_cb_end[];
 extern char __itcm_cgb_start[];
 extern char __itcm_cgb_end[];
 extern char __itcm_cgb_a_end[];
 extern char __itcm_cgb_batch_start[];
 extern char __itcm_cgb_batch_end[];
+extern char __itcm_cgb_cb_start[];
+extern char __itcm_cgb_cb_end[];
 extern char __draw_dmg_start[];
 extern char __draw_dmg_end[];
 extern char __draw_cgb_start[];
@@ -149,6 +155,56 @@ static bool tcm_pack_dfs(
     return false;
 }
 
+/* First-fit: DTCM pockets (anchored), then main pool, else flash (offset 0). */
+static void tcm_reloc_secondary(
+    const char* itcm_start, const char* itcm_end, int anchor_pocket, void** out_reloc,
+    intptr_t* out_offset, int* out_best, const char** out_where
+)
+{
+    void* reloc = NULL;
+    int best = -1;
+    const char* where = "flash";
+    const size_t size = (size_t)(itcm_end - itcm_start);
+    const size_t need = size + MARGIN + DTCM_ALIGN_PAD;
+    for (int i = 0; i < dtcm_num_pockets && !reloc; i++)
+    {
+        int p = (anchor_pocket >= 0) ? (anchor_pocket + i) % dtcm_num_pockets : i;
+        if (!dtcm_pocket_enabled(p))
+            continue;
+        size_t avail = (uintptr_t)dtcm_pockets[p].end - (uintptr_t)dtcm_pockets[p].mempool;
+        if (avail < need)
+            continue;
+        void* r = dtcm_pocket_alloc_aligned(p, size + MARGIN, (uintptr_t)itcm_start);
+        if (r)
+        {
+            reloc = r;
+            best = p;
+            where = "pocket";
+        }
+    }
+    if (!reloc)
+    {
+        reloc = dtcm_alloc_aligned(size + MARGIN, (uintptr_t)itcm_start);
+        if (reloc)
+            where = "main pool";
+    }
+    if (reloc)
+    {
+        DTCM_VERIFY();
+        memcpy(reloc, itcm_start, size);
+        DTCM_VERIFY();
+        *out_offset = (char*)reloc - (char*)itcm_start;
+    }
+    else
+    {
+        reloc = (void*)itcm_start;
+        *out_offset = 0;
+    }
+    *out_reloc = reloc;
+    *out_best = best;
+    *out_where = where;
+}
+
 __section__(".rare") void tcm_relocate(bool cgb)
 {
     // Restore the main-pool snapshot (gb struct) taken on lock/menu, if any.
@@ -162,6 +218,8 @@ __section__(".rare") void tcm_relocate(bool cgb)
     void* itcm_a_end = cgb ? &__itcm_cgb_a_end : &__itcm_dmg_a_end;
     void* itcm_batch_start = cgb ? &__itcm_cgb_batch_start : &__itcm_dmg_batch_start;
     void* itcm_batch_end = cgb ? &__itcm_cgb_batch_end : &__itcm_dmg_batch_end;
+    void* itcm_cb_start = cgb ? &__itcm_cgb_cb_start : &__itcm_dmg_cb_start;
+    void* itcm_cb_end = cgb ? &__itcm_cgb_cb_end : &__itcm_dmg_cb_end;
 
     // Core is split into two independently-relocatable blocks:
     // A (hot: read/write helpers + cb + micro) and batch (batch-level:
@@ -179,6 +237,8 @@ __section__(".rare") void tcm_relocate(bool cgb)
         core_itcm_offset = 0;
         core_itcm_reloc_batch = itcm_batch_start;
         core_itcm_offset_batch = 0;
+        core_itcm_reloc_cb = cgb ? (void*)&__itcm_cgb_cb_start : (void*)&__itcm_dmg_cb_start;
+        core_itcm_offset_cb = 0;
 
         playdate->system->logToConsole("itcm[%s]: off - running from flash", cgb ? "cgb" : "dmg");
         return;
@@ -188,12 +248,14 @@ __section__(".rare") void tcm_relocate(bool cgb)
     {
         core_itcm_reloc = NULL;
         core_itcm_reloc_batch = NULL;
+        core_itcm_reloc_cb = NULL;
     }
 
     if (core_itcm_reloc == (void*)&__itcm_cgb_start)
     {
         core_itcm_reloc = NULL;
         core_itcm_reloc_batch = NULL;
+        core_itcm_reloc_cb = NULL;
     }
 
     if (core_itcm_reloc != NULL)
@@ -254,41 +316,13 @@ __section__(".rare") void tcm_relocate(bool cgb)
     // B block: A's pocket slack first, then any pocket with room, then
     // the main pool, else flash (offset 0, correct).
     void* batch_reloc = NULL;
-    const size_t b_need = core_batch_size + MARGIN + DTCM_ALIGN_PAD;
-    for (int i = 0; i < dtcm_num_pockets && !batch_reloc; i++)
-    {
-        int p = (best >= 0) ? (best + i) % dtcm_num_pockets : i;
-        if (!dtcm_pocket_enabled(p))
-            continue;
-        size_t avail = (uintptr_t)dtcm_pockets[p].end - (uintptr_t)dtcm_pockets[p].mempool;
-        if (avail >= b_need)
-        {
-            batch_reloc =
-                dtcm_pocket_alloc_aligned(p, core_batch_size + MARGIN, (uintptr_t)itcm_batch_start);
-            batch_where = "pocket";
-            best_batch = p;
-        }
-    }
-    if (!batch_reloc)
-    {
-        batch_reloc = dtcm_alloc_aligned(core_batch_size + MARGIN, (uintptr_t)itcm_batch_start);
-        if (batch_reloc)
-            batch_where = "main pool";
-    }
-    if (batch_reloc)
-    {
-        DTCM_VERIFY();
-        memcpy(batch_reloc, itcm_batch_start, core_batch_size);
-        DTCM_VERIFY();
-        core_itcm_reloc_batch = batch_reloc;
-        core_itcm_offset_batch = (char*)batch_reloc - (char*)itcm_batch_start;
-    }
-    else
-    {
-        // Tolerated: B is per-batch code, flash wait states cost ~1-2%.
-        core_itcm_reloc_batch = itcm_batch_start;
-        core_itcm_offset_batch = 0;
-    }
+    intptr_t batch_offset = 0;
+    tcm_reloc_secondary(
+        (const char*)itcm_batch_start, (const char*)itcm_batch_end, best, &batch_reloc,
+        &batch_offset, &best_batch, &batch_where
+    );
+    core_itcm_reloc_batch = batch_reloc;
+    core_itcm_offset_batch = batch_offset;
 
     // Unified placement log: itcm[<mode>]: <cluster> <size> at <addr> (<where>)
     if (best >= 0)
@@ -312,6 +346,28 @@ __section__(".rare") void tcm_relocate(bool cgb)
             core_itcm_reloc_batch, batch_where
         );
 
+    // CB block: flash fallback tolerated (rarest interpreter path, one computed-call edge).
+    const size_t cb_size = (size_t)((const char*)itcm_cb_end - (const char*)itcm_cb_start);
+    void* cb_reloc = NULL;
+    int best_cb = -1;
+    const char* cb_where = "flash";
+    intptr_t cb_offset = 0;
+    tcm_reloc_secondary(
+        (const char*)itcm_cb_start, (const char*)itcm_cb_end, best, &cb_reloc, &cb_offset, &best_cb,
+        &cb_where
+    );
+    core_itcm_reloc_cb = cb_reloc;
+    core_itcm_offset_cb = cb_offset;
+    if (best_cb >= 0)
+        playdate->system->logToConsole(
+            "itcm[%s]: cb 0x%X bytes at %p (pocket[%d])", cgb ? "cgb" : "dmg", (unsigned)cb_size,
+            core_itcm_reloc_cb, best_cb
+        );
+    else
+        playdate->system->logToConsole(
+            "itcm[%s]: cb 0x%X bytes at %p (%s)", cgb ? "cgb" : "dmg", (unsigned)cb_size,
+            core_itcm_reloc_cb, cb_where
+        );
     // Placement priority: core > batch > hle > apu_sample_gen > draw > rare >
     // apu_write. Each: pockets (share used pockets' slack, then best-fit
     // fresh) -> main pool (budget-bounded, multi-claim) -> flash. If greedy
@@ -460,10 +516,16 @@ __section__(".rare") void tcm_relocate(bool cgb)
             *e->offset = (char*)reloc - e->start;
         }
 
-        playdate->system->logToConsole(
-            "itcm[%s]: %s 0x%X bytes at %p (%s%d)", cgb ? "cgb" : "dmg", e->name, (unsigned)size,
-            reloc ? reloc : (void*)e->start, where, pick >= 0 ? pick : -1
-        );
+        if (pick >= 0)
+            playdate->system->logToConsole(
+                "itcm[%s]: %s 0x%X bytes at %p (pocket[%d])", cgb ? "cgb" : "dmg", e->name,
+                (unsigned)size, reloc ? reloc : (void*)e->start, pick
+            );
+        else
+            playdate->system->logToConsole(
+                "itcm[%s]: %s 0x%X bytes at %p (%s)", cgb ? "cgb" : "dmg", e->name, (unsigned)size,
+                reloc ? reloc : (void*)e->start, where
+            );
     }
 
     {
@@ -494,6 +556,7 @@ __section__(".rare") void tcm_clear(bool cgb, void* pool_keep_end)
 
     core_itcm_offset = 0;
     core_itcm_offset_batch = 0;
+    core_itcm_offset_cb = 0;
     pgb_draw_reloc_offset = 0;
     pgb_rare_reloc_offset = 0;
     pgb_hle_reloc_offset = 0;
@@ -501,6 +564,7 @@ __section__(".rare") void tcm_clear(bool cgb, void* pool_keep_end)
     pgb_apu_sample_gen_reloc_offset = 0;
     core_itcm_reloc = itcm_start;
     core_itcm_reloc_batch = cgb ? (void*)&__itcm_cgb_batch_start : (void*)&__itcm_dmg_batch_start;
+    core_itcm_reloc_cb = cgb ? (void*)&__itcm_cgb_cb_start : (void*)&__itcm_dmg_cb_start;
 
     dtcm_pocket_fill_and_reset();
 
@@ -527,6 +591,7 @@ __section__(".rare") void tcm_apply(bool cgb)
         void* itcm_start = cgb ? (void*)&__itcm_cgb_start : (void*)&__itcm_dmg_start;
         core_itcm_offset = 0;
         core_itcm_offset_batch = 0;
+        core_itcm_offset_cb = 0;
         pgb_draw_reloc_offset = 0;
         pgb_rare_reloc_offset = 0;
         pgb_hle_reloc_offset = 0;
@@ -535,6 +600,7 @@ __section__(".rare") void tcm_apply(bool cgb)
         core_itcm_reloc = itcm_start;
         core_itcm_reloc_batch =
             cgb ? (void*)&__itcm_cgb_batch_start : (void*)&__itcm_dmg_batch_start;
+        core_itcm_reloc_cb = cgb ? (void*)&__itcm_cgb_cb_start : (void*)&__itcm_dmg_cb_start;
         dtcm_pocket_fill_and_reset();
         playdate->system->clearICache();
     }
@@ -549,8 +615,10 @@ void tcm_reset(void)
 {
     core_itcm_reloc = NULL;
     core_itcm_reloc_batch = NULL;
+    core_itcm_reloc_cb = NULL;
     core_itcm_offset = 0;
     core_itcm_offset_batch = 0;
+    core_itcm_offset_cb = 0;
     pgb_draw_reloc_offset = 0;
     pgb_rare_reloc_offset = 0;
     pgb_hle_reloc_offset = 0;
@@ -564,8 +632,10 @@ void tcm_deinit(void)
 {
     core_itcm_reloc = NULL;
     core_itcm_reloc_batch = NULL;
+    core_itcm_reloc_cb = NULL;
     core_itcm_offset = 0;
     core_itcm_offset_batch = 0;
+    core_itcm_offset_cb = 0;
     pgb_draw_reloc_offset = 0;
     pgb_rare_reloc_offset = 0;
     pgb_hle_reloc_offset = 0;

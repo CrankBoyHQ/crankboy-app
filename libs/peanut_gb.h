@@ -170,6 +170,17 @@ static const uint8_t TIMER_INPUT_BITS[4] = {9, 3, 5, 7};
 #define LCD_BITS_PER_PIXEL (8 / LCD_PACKING)
 #define LCD_WIDTH_PACKED (LCD_WIDTH / LCD_PACKING)
 #define LCD_HEIGHT 144
+
+/* Per-template tail caches: sprite/window stall dots at xpos >= 166. */
+static uint16_t pgb_tail_cache__dmg[LCD_HEIGHT];
+static uint16_t pgb_tail_cache__cgb[LCD_HEIGHT];
+static uint16_t pgb_tail167_cache__dmg[LCD_HEIGHT];
+static uint16_t pgb_tail167_cache__cgb[LCD_HEIGHT];
+
+/* First frame after LCD-on discarded (firstwhite; the Pokemon Pinball
+ * glitch). Per-template, not savestated. */
+static bool pgb_lcd_first_frame__dmg;
+static bool pgb_lcd_first_frame__cgb;
 #define LCD_BUFFER_BYTES (LCD_HEIGHT * LCD_WIDTH_PACKED)
 
 /* Simplified PPU timing model for performance */
@@ -188,11 +199,17 @@ static const uint8_t TIMER_INPUT_BITS[4] = {9, 3, 5, 7};
 /* Total-length backstop (PPU T). */
 #define BATCH_BUDGET_MAX 512
 
-/* STAT mode-bit reads report the boundary this many CPU T late, approximating
- * one STAT poll-loop iteration (WH2Jet flicker). Scoped to STAT only - LY/lock
- * reads stay exact (RoboCop 2 hangs on a late LY). Added to remaining, not
- * folded into lag - folding flips late to early. */
-#define STAT_READ_LAG_T 14
+/* Read-side projections for the batched PPU model. These adjust sampled
+ * register values and access locks, not internal mode lengths. */
+#define PPU_EARLY_LINE_MAX 2
+#define PPU_EARLY_STAT_EDGE_T 8
+#define PPU_EARLY_MODE_3_START (PPU_MODE_2_OAM_CYCLES + PPU_EARLY_STAT_EDGE_T)
+#define PPU_EARLY_LY_LEAD_T 4
+#define PPU_VISIBLE_LY_LEAD_T 11
+#define PPU_READ_LOCK_LEAD_T 2
+#define PPU_WRITE_UNLOCK_LEAD_T 4
+#define PPU_STAT_BG_MODE0_EDGE_T 4
+#define PPU_STAT_OBJ_MODE0_EDGE_T (-3)
 
 /* VRAM Locations */
 #define VRAM_TILES_1 (0x8000 - VRAM_ADDR)
@@ -325,8 +342,8 @@ typedef struct StateHeader
 #endif
 
 // ---------------------
-// Struct version bump: see header comment in pgb/pgb_v6.h
-#include "pgb/pgb_v6.h"
+// Struct version bump: see header comment in pgb/pgb_v7.h
+#include "pgb/pgb_v7.h"
 #include "pgb/pgb_version.h"
 // ---------------------
 
@@ -337,6 +354,19 @@ typedef struct PGB_VERSIONED(chan_len_ctr) chan_len_ctr;
 typedef struct PGB_VERSIONED(chan_vol_env) chan_vol_env;
 typedef struct PGB_VERSIONED(chan_freq_sweep) chan_freq_sweep;
 typedef struct PGB_VERSIONED(chan) chan;
+
+static inline uint16_t pgb_tail_stalls(const gb_s* gb, uint8_t ly)
+{
+    return gb->is_cgb_mode ? pgb_tail_cache__cgb[ly] : pgb_tail_cache__dmg[ly];
+}
+static inline uint16_t pgb_tail167_stalls(const gb_s* gb, uint8_t ly)
+{
+    return gb->is_cgb_mode ? pgb_tail167_cache__cgb[ly] : pgb_tail167_cache__dmg[ly];
+}
+static inline bool* pgb_lcd_first_frame_slot(gb_s* gb)
+{
+    return gb->is_cgb_mode ? &pgb_lcd_first_frame__cgb : &pgb_lcd_first_frame__dmg;
+}
 
 void gb_step_cpu(gb_s* gb);
 void gb_recompute_cgb_gray_palettes(gb_s* gb);
@@ -442,6 +472,7 @@ extern intptr_t pgb_apu_sample_gen_reloc_offset;
 // core_itcm_offset_batch: batch block (batch-level: step_cpu, run_frame).
 extern intptr_t core_itcm_offset;
 extern intptr_t core_itcm_offset_batch;
+extern intptr_t core_itcm_offset_cb;
 #endif
 
 // Call a draw-cluster function from core code through the relocation offset.
@@ -473,14 +504,28 @@ extern intptr_t core_itcm_offset_batch;
 #endif
 #define CORE_CALL_READ(fn, gb_, a_) ((u8 (*)(gb_s*, u16))CORE_CALL_PTR(fn))(gb_, a_)
 #define CORE_CALL_READ32(fn, gb_, a_) ((uint32_t (*)(gb_s*, u16))CORE_CALL_PTR(fn))(gb_, a_)
+#if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
+#define CORE_CALL_PTR_BATCH(fn) ((char*)(void*)(fn) + core_itcm_offset_batch)
+#else
+#define CORE_CALL_PTR_BATCH(fn) ((char*)(void*)(fn))
+#endif
+#define CORE_CALL_READ32_BATCH(fn, gb_, a_) \
+    ((uint32_t (*)(gb_s*, u16))CORE_CALL_PTR_BATCH(fn))(gb_, a_)
 #define CORE_CALL_FETCH16(fn, gb_) ((u16 (*)(gb_s*))CORE_CALL_PTR(fn))(gb_)
 #define CORE_CALL_WRITE16(fn, gb_, a_, v_) \
     ((void (*)(gb_s*, u16, u16))CORE_CALL_PTR(fn))(gb_, a_, v_)
+#define CORE_CALL_WRITE(fn, gb_, a_, v_) \
+    ((void (*)(gb_s*, u16, uint8_t))CORE_CALL_PTR(fn))(gb_, a_, v_)
 
-/* step_cpu (B block) -> micro interpreter (A block): the blocks relocate
- * independently, so call through the A offset (0 = flash copy, also correct;
- * a flash-resident step_cpu can safely enter the relocated micro). Same for
- * the other B->A calls (halt calc -> timer_distance, OAM DMA -> read). */
+/* The CB interpreter cluster (0xCB prefix) relocates independently. */
+#if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
+#define CORE_CALL_EXECUTE_CB(fn, gb_) \
+    ((uint8_t (*)(gb_s*))((char*)(void*)(fn) + core_itcm_offset_cb))(gb_)
+#else
+#define CORE_CALL_EXECUTE_CB(fn, gb_) (fn)(gb_)
+#endif
+
+/* B block -> A block calls: same relocation principle. */
 #if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
 #define MICRO_CALL(fn, gb_) ((unsigned (*)(gb_s*))((char*)(void*)(fn) + core_itcm_offset))(gb_)
 #define CORE_CALL_U32(fn, gb_) ((uint32_t (*)(gb_s*))CORE_CALL_PTR(fn))(gb_)
@@ -488,8 +533,12 @@ extern intptr_t core_itcm_offset_batch;
 #define MICRO_CALL(fn, gb_) (fn)(gb_)
 #define CORE_CALL_U32(fn, gb_) (fn)(gb_)
 #endif
+#if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
+#define CORE_CALL_U32_BATCH(fn, gb_) ((uint32_t (*)(gb_s*))CORE_CALL_PTR_BATCH(fn))(gb_)
+#else
+#define CORE_CALL_U32_BATCH(fn, gb_) (fn)(gb_)
+#endif
 
-__draw_cgb static void __gb_check_lyc__cgb(gb_s* gb);
 __draw_cgb static void __gb_update_stat_irq__cgb(gb_s* gb);
 __draw_cgb static void __gb_update_lyc_and_stat_irq__cgb(gb_s* gb);
 
@@ -501,9 +550,6 @@ __core_cgb static uint8_t __gb_execute_cb__cgb(gb_s* gb);
 
 __core_dmg_section("short") static void __gb_write16__dmg(gb_s* restrict gb, u16 addr, u16 v);
 __core_cgb_section("short") static void __gb_write16__cgb(gb_s* restrict gb, u16 addr, u16 v);
-
-__core_dmg_section("short") static uint16_t __gb_read16__dmg(gb_s* restrict gb, u16 addr);
-__core_cgb_section("short") static uint16_t __gb_read16__cgb(gb_s* restrict gb, u16 addr);
 
 __core_dmg_section("short") static uint32_t __gb_read32__dmg(gb_s* restrict gb, u16 addr);
 __core_cgb_section("short") static uint32_t __gb_read32__cgb(gb_s* restrict gb, u16 addr);
@@ -985,7 +1031,7 @@ __rare_cgb static void __gb_do_hdma(gb_s* gb)
 
         if (aligned && no_wrap && same_region && src_ok)
         {
-            uint32_t v = CORE_CALL_READ32(__gb_read32__cgb, gb, src + i);
+            uint32_t v = CORE_CALL_READ32_BATCH(__gb_read32__cgb, gb, src + i);
             if (base + i < 0x1800)
             {
                 uint8_t b0 = reverse_bits_u8((uint8_t)(v));
@@ -1423,10 +1469,9 @@ __section__(".rare") void gb_recompute_cgb_gray_palettes(gb_s* gb)
     }
 }
 
-static inline __attribute__((always_inline)) uint16_t
-__gb_ppu_cycles_remaining(gb_s* gb, int32_t slack);
+__shell static uint16_t __gb_ppu_cycles_remaining(gb_s* gb, int32_t slack);
 static inline __attribute__((always_inline)) uint8_t __gb_ppu_next_mode(gb_s* gb);
-static uint8_t __gb_ppu_mode_for_lock(gb_s* gb) __attribute__((always_inline));
+static uint8_t __gb_ppu_mode_for_lock(gb_s* gb, bool for_read) __attribute__((always_inline));
 
 __shell static void __gb_rare_write(gb_s* gb, const uint16_t addr, const uint8_t val)
 {
@@ -1550,7 +1595,7 @@ __shell static void __gb_rare_write(gb_s* gb, const uint16_t addr, const uint8_t
             {
                 uint8_t idx = gb->cgb_bg_palette_index & 0x3F;
 
-                if (__gb_ppu_mode_for_lock(gb) != LCD_TRANSFER)
+                if (__gb_ppu_mode_for_lock(gb, false) != LCD_TRANSFER)
                 {
                     gb->cgb_bg_palette[idx] = val;
                     pgb_cgb_bg_pal_dirty |= 1 << (idx >> 3);
@@ -1572,7 +1617,7 @@ __shell static void __gb_rare_write(gb_s* gb, const uint16_t addr, const uint8_t
             {
                 uint8_t idx = gb->cgb_obj_palette_index & 0x3F;
 
-                if (__gb_ppu_mode_for_lock(gb) != LCD_TRANSFER)
+                if (__gb_ppu_mode_for_lock(gb, false) != LCD_TRANSFER)
                 {
                     gb->cgb_obj_palette[idx] = val;
                     pgb_cgb_obj_pal_dirty |= 1 << (idx >> 3);
@@ -1944,7 +1989,7 @@ __section__(".rare.cb") static uint8_t __gb_rare_read(gb_s* gb, const uint16_t a
         case 0x69:  // BCPD (CGB BG Palette Data)
             if (gb->is_cgb_mode)
             {
-                if (__gb_ppu_mode_for_lock(gb) != LCD_TRANSFER)
+                if (__gb_ppu_mode_for_lock(gb, true) != LCD_TRANSFER)
                     return gb->cgb_bg_palette[gb->cgb_bg_palette_index & 0x3F];
                 return 0xFF;
             }
@@ -1956,7 +2001,7 @@ __section__(".rare.cb") static uint8_t __gb_rare_read(gb_s* gb, const uint16_t a
         case 0x6B:  // OCPD (CGB OBJ Palette Data)
             if (gb->is_cgb_mode)
             {
-                if (__gb_ppu_mode_for_lock(gb) != LCD_TRANSFER)
+                if (__gb_ppu_mode_for_lock(gb, true) != LCD_TRANSFER)
                     return gb->cgb_obj_palette[gb->cgb_obj_palette_index & 0x3F];
                 return 0xFF;
             }
@@ -2660,22 +2705,195 @@ static uint16_t pgb_batch_elapsed;
  * pgb_batch_elapsed). Write handlers set it; APU write timestamps use it. */
 static uint16_t pgb_write_cycle;
 
+/* CPU-T sample point of the current instruction's IO read (the value
+ * latches one M-cycle early: F0 = fetch+4, F2 = fetch+0). 0xFFFF = none. */
+static uint16_t pgb_if_sample = 0xFFFF;
+
 /* Mid-scanline BGP events (Prehistorik Man intro text): the PPU samples
  * BGP per pixel; recorded during modes 2/3, applied in __gb_draw_line. */
 #define PGB_BGP_EVT_MAX 64
 static uint16_t pgb_bgp_evt_t[PGB_BGP_EVT_MAX]; /* T within the line */
 static uint8_t pgb_bgp_evt_v[PGB_BGP_EVT_MAX];
 static uint8_t pgb_bgp_evt_count;
-static uint8_t pgb_bgp_line_init; /* BGP at mode-2 entry */
+static uint8_t pgb_bgp_line_init;      /* BGP at mode-2 entry */
+static uint16_t pgb_div_write_offset;  /* DIV write cycle within the batch */
+static uint16_t pgb_tima_write_offset; /* TIMA/TMA write cycle within the batch */
+static uint16_t pgb_lcd_on_offset;     /* LCD-on write cycle within the batch */
+static uint16_t pgb_lcd_off_offset;    /* LCD-off write cycle within the batch */
+static uint16_t pgb_dma_write_offset;  /* OAM DMA write cycle within the batch */
+static uint8_t pgb_dma_write_pending;  /* DMA write awaiting its instruction end */
+static uint8_t pgb_oam_dirty = 1;      /* OAM changed since the mode-3 latch copy */
+// Dirty-line tracking globals. Set by frontend before run_frame.
+// Defined in game_scene.c
+extern uint8_t* pgb_dirty_prev;
+extern uint16_t* pgb_dirty_flags;
+extern uint8_t pgb_dirty_skip;
 #if defined(TARGET_SIMULATOR)
 static bool pgb_in_reference; /* CPU_VALIDATE reference pass: suppress capture */
 #endif
 
 /**
+ * Shift unshifted batch T into PPU dots (VBlank overclock, then CGB fast
+ * mode) -- the same shifts the step tail applies to inst_cycles.
+ */
+static inline __attribute__((always_inline)) unsigned pgb_scale_batch_t(gb_s* gb, unsigned t)
+{
+    if (gb->lcd_mode == LCD_VBLANK)
+        t >>= gb->overclock;
+    return t >> gb->cgb_fast_mode_active;
+}
+
+/**
+ * Scale a batch-T write offset (pgb_scale_batch_t) and clamp against the
+ * advance being applied, so a stale or overshooting base can neither
+ * miscount nor wrap a tick loop.
+ */
+static inline __attribute__((always_inline)) unsigned pgb_scale_write_offset(
+    gb_s* gb, unsigned base, unsigned clamp
+)
+{
+    base = pgb_scale_batch_t(gb, base);
+    return base > clamp ? clamp : base;
+}
+
+/**
+ * STAT edges that can fire at an HBlank line end. lyc_lead requires the LYC
+ * match (batch budget's conservative form); 0 = any armed LYC source (the
+ * halt walker's re-poll form).
+ */
+static inline __attribute__((always_inline)) bool pgb_stat_edge_at_line_end(
+    bool ie_stat, bool ie_vbl, uint8_t stat, bool vbl_entry, bool lyc_lead, uint8_t next_ly,
+    uint8_t lyc_reg
+)
+{
+    return (ie_stat && (stat & STAT_MODE_2_INTR)) ||
+           (vbl_entry && (ie_vbl || (ie_stat && (stat & (STAT_MODE_1_INTR | STAT_MODE_2_INTR))))) ||
+           (ie_stat && (stat & STAT_LYC_INTR) && (!lyc_lead || next_ly == lyc_reg));
+}
+
+/**
+ * LCD-off frame end: emit the BGP-colored blank frame. Cold (once per LCD-off
+ * frame); shared by both templates so it stays out of ITCM.
+ */
+__shell static void pgb_lcd_off_frame_end(gb_s* gb)
+{
+    gb->counter.lcd_off_count -= LCD_FRAME_CYCLES;
+    gb->gb_frame = 1;
+    if (!gb->direct.frame_skip)
+    {
+        uint8_t fill = (gb->gb_reg.BGP & 3) * 0x55;
+        uint32_t fill_word = (uint32_t)fill * 0x01010101u;
+        for (int i = 0; i < LCD_BUFFER_BYTES / 4; i++)
+            ((uint32_t*)gb->lcd)[i] = fill_word;
+        if (pgb_dirty_prev && pgb_dirty_flags && !pgb_dirty_skip)
+        {
+            for (int i = 0; i < LCD_BUFFER_BYTES / 4; i++)
+                ((uint32_t*)pgb_dirty_prev)[i] = fill_word;
+            for (int i = 0; i < LCD_HEIGHT / 16; i++)
+                pgb_dirty_flags[i] = 0xFFFF;
+        }
+    }
+}
+
+/**
+ * IE-gated halt span: stop at the first wake-capable edge; masked edges are
+ * crossed, the tail registers them in order. Bounded at one scanline (the
+ * LY=153 wrap). Warp sleeps wake on the polled edge instead.
+ */
+__shell static void pgb_halt_span_walker(gb_s* gb, uint32_t* ppu_rem, bool hle_warp)
+{
+    if (!hle_warp && (gb->gb_reg.LCDC & LCDC_ENABLE) && !gb->direct.first_scanline_besu_skip)
+    {
+        const bool ie_stat = (gb->gb_reg.IE & LCDC_INTR) != 0;
+        const bool ie_vbl = (gb->gb_reg.IE & VBLANK_INTR) != 0;
+        const uint8_t stat = gb->gb_reg.STAT;
+        uint32_t span = 0;
+        uint16_t rem = (uint16_t)*ppu_rem;
+        uint8_t mode = gb->lcd_mode;
+        uint8_t ly = gb->gb_reg.LY;
+        for (;;)
+        {
+            bool wake;
+            uint16_t next_len;
+            if (mode == LCD_VBLANK && ly == 153)
+            {
+                /* Short line 153: LY wraps 153->0 a few T in; the span must
+                 * end inside the line so the tail's wrap branch sees it. */
+                span += (span == 0) ? MIN(rem, 4) : 4;
+                break;
+            }
+            switch (mode)
+            {
+            case LCD_SEARCH_OAM:  // OAM -> mode 3: no IF edge can fire
+                wake = false;
+                mode = LCD_TRANSFER;
+                /* The m0 STAT edge/event fires at the mode-0-entry mark,
+                 * less stalls at xpos >= 166 (they land past the event's
+                 * reference point). Hardware puts the edge at the entry. */
+                next_len = gb->display.current_mode3_cycles - pgb_tail_stalls(gb, gb->gb_reg.LY);
+                break;
+            case LCD_TRANSFER:  // HBlank entry: mode-0 STAT edge
+                wake = ie_stat && (stat & STAT_MODE_0_INTR);
+                mode = LCD_HBLANK;
+                next_len = gb->display.current_mode0_cycles + pgb_tail_stalls(gb, gb->gb_reg.LY);
+                break;
+            case LCD_HBLANK:
+                if (ly + 1 == LCD_HEIGHT)
+                {
+                    /* VBlank entry: IF.VBlank + the mode-1/2 STAT edges + a
+                     * LYC match on the incoming line (LY=144). */
+                    wake = pgb_stat_edge_at_line_end(
+                        ie_stat, ie_vbl, stat, true, true, ly + 1, gb->gb_reg.LYC
+                    );
+                    mode = LCD_VBLANK;
+                    next_len = LCD_LINE_CYCLES;
+                }
+                else
+                {
+                    /* OAM entry (line start): mode-2 STAT edge + LYC check. */
+                    wake = pgb_stat_edge_at_line_end(
+                        ie_stat, ie_vbl, stat, false, false, ly + 1, gb->gb_reg.LYC
+                    );
+                    mode = LCD_SEARCH_OAM;
+                    next_len = PPU_MODE_2_OAM_CYCLES;
+                }
+                ly++;
+                break;
+            case LCD_VBLANK:
+                if (ly == 0)
+                {
+                    /* Frame-end line: exits to the line-0 OAM entry. */
+                    wake = ie_stat && (stat & (STAT_MODE_2_INTR | STAT_LYC_INTR));
+                    mode = LCD_SEARCH_OAM;
+                }
+                else
+                {
+                    wake = ie_stat && (stat & STAT_LYC_INTR);
+                    mode = LCD_VBLANK;
+                    ly++;
+                }
+                next_len = LCD_LINE_CYCLES;
+                break;
+            default:
+                wake = true;
+                next_len = 0;
+                break;
+            }
+            span += rem;
+            if (wake || span >= LCD_LINE_CYCLES)
+                break;
+            rem = next_len;
+        }
+        if (span > *ppu_rem)
+            *ppu_rem = span;
+    }
+}
+
+/**
  * Cycles remaining until next PPU mode boundary.
  */
 static inline __attribute__((always_inline)) uint16_t
-__gb_ppu_cycles_remaining(gb_s* gb, int32_t slack)
+pgb_ppu_cycles_remaining_fast(gb_s* gb, int32_t slack)
 {
     int32_t remaining;
     if (!(gb->gb_reg.LCDC & LCDC_ENABLE))
@@ -2702,15 +2920,23 @@ __gb_ppu_cycles_remaining(gb_s* gb, int32_t slack)
         }
     }
 
-    // Discount cycles already executed in the current batch (same shifts
-    // inst_cycles will receive in the timing block).
     uint16_t lag = pgb_batch_elapsed;
-    if (gb->lcd_mode == LCD_VBLANK)
-        lag >>= gb->overclock;
-    lag >>= gb->cgb_fast_mode_active;
+    uint16_t write_offset =
+        (gb->gb_reg.LCDC & LCDC_ENABLE) ? pgb_lcd_on_offset : pgb_lcd_off_offset;
+    if (lag > write_offset)
+        lag -= write_offset;
+    else
+        lag = 0;
+    lag = pgb_scale_batch_t(gb, lag);
     remaining -= lag;
     remaining += slack;
     return (remaining > 0) ? remaining : 0;
+}
+
+/* Wraps the inline projection body for long-call callers. */
+__shell static uint16_t __gb_ppu_cycles_remaining(gb_s* gb, int32_t slack)
+{
+    return pgb_ppu_cycles_remaining_fast(gb, slack);
 }
 
 /**
@@ -2736,7 +2962,7 @@ static inline __attribute__((always_inline)) uint8_t __gb_ppu_next_mode(gb_s* gb
 /**
  * Effective PPU mode for VRAM/OAM/palette access locks.
  */
-__attribute__((always_inline)) static inline uint8_t __gb_ppu_mode_for_lock(gb_s* gb)
+__attribute__((always_inline)) static inline uint8_t __gb_ppu_mode_for_lock(gb_s* gb, bool for_read)
 {
     /* LCD off: PPU stopped, VRAM/OAM/palettes fully accessible. Return the
      * parked mode (LCD_HBLANK = no lock); without this guard the projected
@@ -2744,9 +2970,42 @@ __attribute__((always_inline)) static inline uint8_t __gb_ppu_mode_for_lock(gb_s
      * OAM for the tail of any batch that crosses lcd_off_count's wrap. */
     if (!(gb->gb_reg.LCDC & LCDC_ENABLE))
         return LCD_HBLANK;
-    uint16_t remaining = __gb_ppu_cycles_remaining(gb, 0);
+    uint16_t remaining = pgb_ppu_cycles_remaining_fast(gb, 0);
+
     if (remaining == 0)
-        return __gb_ppu_next_mode(gb);  // exact engage/release
+    {
+        /* A long NOP batch can reach the end of first-line mode 3 while the
+         * internal PPU still sits at its start. */
+        if (gb->direct.first_scanline_besu_skip && gb->lcd_mode == LCD_SEARCH_OAM &&
+            pgb_lcd_on_offset)
+        {
+            unsigned sample = pgb_write_cycle >> gb->cgb_fast_mode_active;
+            unsigned on_base = pgb_lcd_on_offset >> gb->cgb_fast_mode_active;
+            if (on_base > sample)
+                on_base = sample;
+            uint32_t pos = 4 + sample - on_base;
+            if (pos >= PPU_EARLY_MODE_3_START + gb->display.current_mode3_cycles)
+                return LCD_HBLANK;
+        }
+        return __gb_ppu_next_mode(gb);
+    }
+    /* First line after LCD-on: no mode 2, so OAM stays readable. */
+    if (gb->direct.first_scanline_besu_skip && gb->lcd_mode == LCD_SEARCH_OAM)
+        return LCD_HBLANK;
+    if (gb->direct.lcd_on_grace && gb->gb_reg.LY <= PPU_EARLY_LINE_MAX)
+    {
+        /* LCD-on reads engage adjacent modes just before the internal edge. */
+        if (for_read && remaining <= PPU_READ_LOCK_LEAD_T &&
+            (gb->lcd_mode == LCD_HBLANK || gb->lcd_mode == LCD_SEARCH_OAM))
+            return __gb_ppu_next_mode(gb);
+        /* LCD-on writes open OAM/VRAM before internal mode 3. */
+        if (!for_read && gb->lcd_mode == LCD_SEARCH_OAM && remaining <= PPU_WRITE_UNLOCK_LEAD_T)
+            return LCD_HBLANK;
+    }
+    else if (gb->lcd_mode == LCD_TRANSFER && remaining <= PPU_WRITE_UNLOCK_LEAD_T)
+    {
+        return LCD_HBLANK;
+    }
     return gb->lcd_mode;
 }
 
@@ -2760,15 +3019,206 @@ static inline __attribute__((always_inline)) uint8_t __gb_read_stat_synced(gb_s*
     if (!(gb->gb_reg.LCDC & LCDC_ENABLE))
         return gb->gb_reg.STAT | 0x80;
 
-    uint16_t remaining = __gb_ppu_cycles_remaining(gb, STAT_READ_LAG_T);
+    /* STAT-visible timeline: mode edges report 4T after the internal boundary. */
+    uint16_t sample = pgb_write_cycle;
+    if (gb->lcd_mode == LCD_VBLANK)
+        sample >>= gb->overclock;
+    sample >>= gb->cgb_fast_mode_active;
 
-    if (remaining == 0)
+    uint32_t line_pos;
+    switch (gb->lcd_mode)
     {
-        uint8_t new_stat = (gb->gb_reg.STAT & ~STAT_MODE) | __gb_ppu_next_mode(gb);
-        return new_stat | 0x80;
+    case LCD_SEARCH_OAM:
+        line_pos = gb->counter.lcd_count;
+        break;
+    case LCD_TRANSFER:
+        line_pos = PPU_MODE_2_OAM_CYCLES + gb->counter.lcd_count;
+        break;
+    case LCD_HBLANK:
+        line_pos = PPU_MODE_2_OAM_CYCLES + gb->display.current_mode3_cycles + gb->counter.lcd_count;
+        break;
+    default: /* LCD_VBLANK */
+        line_pos = gb->counter.lcd_count;
+        break;
+    }
+    line_pos += sample;
+
+    /* First visible line after LCD-on skips mode 2. */
+    if (gb->direct.first_scanline_besu_skip)
+    {
+        /* Same-batch reads measure from the LCD-on write position; the offset is
+         * unshifted batch T, so scale it like sample or it underflows. */
+        uint32_t pos;
+        if (pgb_lcd_on_offset)
+        {
+            pos = 4 + (sample - pgb_scale_write_offset(gb, pgb_lcd_on_offset, sample));
+        }
+        else
+        {
+            /* Position within the line, including the current mode's base:
+             * the counter alone would reset at every internal transition. */
+            switch (gb->lcd_mode)
+            {
+            case LCD_TRANSFER:
+                pos = PPU_MODE_2_OAM_CYCLES + gb->counter.lcd_count + sample;
+                break;
+            case LCD_HBLANK:
+                pos = PPU_MODE_2_OAM_CYCLES + gb->display.current_mode3_cycles +
+                      gb->counter.lcd_count + sample;
+                break;
+            default:
+                pos = gb->counter.lcd_count + sample;
+                break;
+            }
+        }
+        /* First line: mode 0 until pos 88, mode 3 for the next mode3_cycles,
+         * then mode 0 again. A same-batch read can cross into the next line. */
+        uint8_t mode;
+        if (pos > LCD_LINE_CYCLES)
+        {
+            uint32_t next_pos = pos - LCD_LINE_CYCLES;
+            if (next_pos < PPU_EARLY_STAT_EDGE_T)
+                mode = LCD_HBLANK;
+            else if (next_pos < PPU_EARLY_MODE_3_START)
+                mode = LCD_SEARCH_OAM;
+            else if (next_pos < PPU_EARLY_MODE_3_START + gb->display.current_mode3_cycles)
+                mode = LCD_TRANSFER;
+            else
+                mode = LCD_HBLANK;
+        }
+        else
+        {
+            mode = (pos >= PPU_EARLY_MODE_3_START &&
+                    pos < PPU_EARLY_MODE_3_START + gb->display.current_mode3_cycles)
+                       ? LCD_TRANSFER
+                       : LCD_HBLANK;
+        }
+
+        uint16_t visible_ly = gb->gb_reg.LY;
+        if (pos > LCD_LINE_CYCLES)
+            visible_ly = (visible_ly + 1 >= 154) ? 0 : visible_ly + 1;
+        uint8_t stat = (gb->gb_reg.STAT & ~(STAT_MODE | STAT_LYC_COINC)) | mode | 0x80;
+        if (pos != LCD_LINE_CYCLES + 4 && visible_ly == gb->gb_reg.LYC)
+            stat |= STAT_LYC_COINC;
+        return stat;
     }
 
-    return gb->gb_reg.STAT | 0x80;
+    uint8_t mode = gb->lcd_mode;
+    uint16_t ly = gb->gb_reg.LY;
+
+    if (ly > PPU_EARLY_LINE_MAX || !gb->direct.lcd_on_grace)
+    {
+        /* OBJ lines expose mode 0 to STAT reads 7T earlier than BG-only lines. */
+        const int mode0_edge = (gb->gb_reg.LCDC & LCDC_OBJ_ENABLE) ? PPU_STAT_OBJ_MODE0_EDGE_T
+                                                                   : PPU_STAT_BG_MODE0_EDGE_T;
+        const uint16_t mode0_offset = PPU_MODE_2_OAM_CYCLES + mode0_edge;
+        for (int i = 0; i < 3; i++)
+        {
+            if (mode == LCD_VBLANK)
+            {
+                if (line_pos < LCD_LINE_CYCLES)
+                    break;
+                line_pos -= LCD_LINE_CYCLES;
+                if (ly == 0 || ly == 153)
+                {
+                    mode = LCD_SEARCH_OAM;
+                    ly = 0;
+                }
+                else
+                {
+                    ly++;
+                }
+                continue;
+            }
+            if (line_pos < PPU_MODE_2_OAM_CYCLES + 4)
+                break;
+            if (mode == LCD_SEARCH_OAM)
+            {
+                mode = LCD_TRANSFER;
+                if (line_pos < mode0_offset + gb->display.current_mode3_cycles)
+                    break;
+                mode = LCD_HBLANK;
+            }
+            else if (mode == LCD_TRANSFER)
+            {
+                if (line_pos < mode0_offset + gb->display.current_mode3_cycles)
+                    break;
+                mode = LCD_HBLANK;
+            }
+            if (line_pos < LCD_LINE_CYCLES)
+                break;
+            line_pos -= LCD_LINE_CYCLES;
+            ly = (ly + 1 >= LCD_HEIGHT) ? LCD_HEIGHT : ly + 1;
+            mode = (ly == LCD_HEIGHT) ? LCD_VBLANK : LCD_SEARCH_OAM;
+        }
+        return (gb->gb_reg.STAT & ~STAT_MODE) | mode | 0x80;
+    }
+
+    for (int i = 0; i < 3; i++)
+    {
+        if (mode == LCD_VBLANK)
+        {
+            if (line_pos < LCD_LINE_CYCLES)
+                break;
+            line_pos -= LCD_LINE_CYCLES;
+            if (ly == 0 || ly == 153)
+            {
+                mode = LCD_SEARCH_OAM;
+                ly = 0;
+            }
+            else
+            {
+                ly++;
+            }
+            continue;
+        }
+        if (line_pos >= LCD_LINE_CYCLES)
+        {
+            line_pos -= LCD_LINE_CYCLES;
+            uint16_t next_ly = (ly + 1 >= LCD_HEIGHT) ? LCD_HEIGHT : ly + 1;
+            mode = (next_ly == LCD_HEIGHT) ? LCD_VBLANK : LCD_SEARCH_OAM;
+            if (line_pos >= 4)
+                ly = next_ly;
+            continue;
+        }
+        /* STAT-visible mode by line position (DMG):
+         *   0-7   mode 0: mode 2 lags the internal line-start edge by 8T
+         *   8-75  mode 2 (mode 0 on the first line after LCD-on)
+         *   76-79 mode 0: the 2->3 transition window; OAM/VRAM accessible
+         *   80-87 mode 2 (STAT-visible lag after the internal 2->3 edge)
+         *   88..  mode 3 until pos 88+mode3, then mode 0. */
+        if (line_pos < PPU_EARLY_STAT_EDGE_T && mode == LCD_SEARCH_OAM)
+        {
+            mode = LCD_HBLANK;
+            break;
+        }
+        if (line_pos >= PPU_EARLY_MODE_3_START + gb->display.current_mode3_cycles)
+        {
+            mode = LCD_HBLANK;
+            break;
+        }
+        if (line_pos >= PPU_EARLY_MODE_3_START)
+        {
+            mode = LCD_TRANSFER;
+            break;
+        }
+        if (line_pos >= PPU_MODE_2_OAM_CYCLES)
+        {
+            mode = LCD_SEARCH_OAM;
+            break;
+        }
+        if (line_pos >= PPU_MODE_2_OAM_CYCLES - 4)
+        {
+            mode = LCD_HBLANK;
+            break;
+        }
+        break; /* mode 2 */
+    }
+
+    uint8_t stat = (gb->gb_reg.STAT & ~(STAT_MODE | STAT_LYC_COINC)) | mode | 0x80;
+    if (ly == gb->gb_reg.LYC)
+        stat |= STAT_LYC_COINC;
+    return stat;
 }
 
 static inline __attribute__((always_inline)) uint8_t __gb_read_ly_synced(gb_s* gb)
@@ -2780,9 +3230,14 @@ static inline __attribute__((always_inline)) uint8_t __gb_read_ly_synced(gb_s* g
     {
     case LCD_HBLANK:
     {
-        /* LY increments at end of HBlank */
-        uint16_t remaining = __gb_ppu_cycles_remaining(gb, 0);
-        if (remaining == 0)
+        /* Visible LY reads lead the internal edge: 4T on startup lines, 11T
+         * later. VBlank entry keeps the exact edge for interrupt timing. */
+        uint16_t remaining = pgb_ppu_cycles_remaining_fast(gb, 0);
+        if (remaining == 0 ||
+            (gb->direct.lcd_on_grace && gb->gb_reg.LY <= PPU_EARLY_LINE_MAX &&
+             remaining <= PPU_EARLY_LY_LEAD_T) ||
+            (gb->gb_reg.LY > PPU_EARLY_LINE_MAX && gb->gb_reg.LY < LCD_HEIGHT - 1 &&
+             remaining <= PPU_VISIBLE_LY_LEAD_T))
         {
             uint8_t next_ly = gb->gb_reg.LY + 1;
             return (next_ly >= 154) ? 0 : next_ly;
@@ -2800,7 +3255,7 @@ static inline __attribute__((always_inline)) uint8_t __gb_read_ly_synced(gb_s* g
             return 0;
 
         /* During VBlank, LY increments at 456-cycle boundaries */
-        uint16_t remaining = __gb_ppu_cycles_remaining(gb, 0);
+        uint16_t remaining = pgb_ppu_cycles_remaining_fast(gb, 0);
         if (remaining == 0)
         {
             uint8_t next_ly = gb->gb_reg.LY + 1;
@@ -2824,38 +3279,57 @@ static inline __attribute__((always_inline)) uint8_t __gb_read_ly_synced(gb_s* g
  */
 static inline __attribute__((always_inline)) bool __gb_timer_peek(gb_s* gb, uint8_t* tima_out)
 {
-    bool ofl = gb->gb_reg.tima_overflow_delay;
-    *tima_out = gb->gb_reg.TIMA;
+    bool overflow = gb->gb_reg.tima_overflow_delay;
+    uint8_t tima = gb->gb_reg.TIMA;
 
-    if (ofl || !gb->gb_reg.tac_enable)
-        return ofl;
+    if (overflow && pgb_write_cycle < gb->gb_reg.tima_reload_end)
+    {
+        *tima_out = 0x00;
+        return true;
+    }
+
+    if (!gb->gb_reg.tac_enable)
+    {
+        *tima_out = tima;
+        return overflow;
+    }
 
     /* Same shifts the step tail applies to inst_cycles (VBlank overclock,
      * then CGB fast mode). */
-    uint16_t elapsed = pgb_batch_elapsed;
-    if (gb->lcd_mode == LCD_VBLANK)
-        elapsed >>= gb->overclock;
-    elapsed >>= gb->cgb_fast_mode_active;
+    uint16_t elapsed = (uint16_t)pgb_scale_batch_t(gb, pgb_write_cycle);
     if (elapsed == 0)
-        return false;
+    {
+        *tima_out = tima;
+        return overflow;
+    }
 
-    uint16_t threshold = gb->gb_reg.tac_cycles >> gb->cgb_fast_mode_active;
+    uint16_t threshold = (gb->gb_reg.tac_cycles + 1) >> gb->cgb_fast_mode_active;
     if (threshold == 0)
         threshold = 1;
 
     uint32_t count = gb->counter.tima_count + elapsed;
-    uint8_t tima = *tima_out;
+    unsigned base = pgb_tima_write_offset;
+
+    if (base < pgb_div_write_offset)
+        base = pgb_div_write_offset;
+
+    count -= pgb_scale_write_offset(gb, base, count);
+    bool last_overflow = overflow;
+
     while (count >= threshold)
     {
         count -= threshold;
         if (++tima == 0x00)
         {
             tima = gb->gb_reg.TMA;
-            ofl = true;
+            overflow = true;
+            last_overflow = true;
         }
+        else
+            last_overflow = false;
     }
-    *tima_out = tima;
-    return ofl;
+    *tima_out = (last_overflow && count < 4) ? 0x00 : tima;
+    return overflow;
 }
 
 /**
@@ -2865,12 +3339,12 @@ static inline __attribute__((always_inline)) bool __gb_timer_peek(gb_s* gb, uint
  */
 static inline __attribute__((always_inline)) uint8_t __gb_div_peek(gb_s* gb)
 {
-    uint16_t elapsed = pgb_batch_elapsed;
-    if (gb->lcd_mode == LCD_VBLANK)
-        elapsed >>= gb->overclock;
-    elapsed >>= gb->cgb_fast_mode_active;
-
+    uint16_t elapsed = (uint16_t)pgb_scale_batch_t(gb, pgb_write_cycle);
     uint32_t count = gb->counter.div_count + elapsed;
+
+    if (pgb_div_write_offset)
+        count -= pgb_div_write_offset;
+
     uint8_t ticks = (uint8_t)(count >> (8 - gb->cgb_fast_mode_active));
     return gb->gb_reg.DIV + ticks;
 }
@@ -2899,7 +3373,7 @@ __shell uint8_t __gb_read_full(gb_s* gb, const uint_fast16_t addr)
 
     case 0x8:
     case 0x9:
-        if (__gb_ppu_mode_for_lock(gb) == LCD_TRANSFER)
+        if (__gb_ppu_mode_for_lock(gb, true) == LCD_TRANSFER)
             return 0xFF;
         if (addr < 0x1800 + VRAM_ADDR)
             return reverse_bits_u8(gb->vram_base[addr]);
@@ -3010,7 +3484,22 @@ __shell uint8_t __gb_read_full(gb_s* gb, const uint_fast16_t addr)
 
         if (addr < UNUSED_ADDR)
         {
-            uint8_t mode = __gb_ppu_mode_for_lock(gb);
+            /* OAM DMA bus conflict: the CPU's OAM reads while the transfer
+             * owns the bus return $FF. */
+            if (gb->dma_active)
+            {
+                /* dma_age = T-cycles since the transfer start. Opcode fetches
+                 * expose their cycle's start, so project to the fetch end. */
+                unsigned rpos = pgb_write_cycle;
+                if (addr == (u16)(gb->cpu_reg.pc - 1) && pgb_write_cycle == pgb_batch_elapsed)
+                    rpos += 4;
+                unsigned a = (unsigned)gb->dma_age + rpos;
+                if (pgb_dma_write_offset && rpos >= pgb_dma_write_offset)
+                    a -= pgb_dma_write_offset;
+                if (a >= gb->dma_start && a <= 648)
+                    return 0xFF;
+            }
+            uint8_t mode = __gb_ppu_mode_for_lock(gb, true);
             if (mode >= LCD_SEARCH_OAM && mode <= LCD_TRANSFER)
                 return 0xFF;
             return gb->oam[addr - OAM_ADDR];
@@ -3097,6 +3586,17 @@ __shell uint8_t __gb_read_full(gb_s* gb, const uint_fast16_t addr)
         case 0x0F:
         {
             uint8_t tima_scratch;
+            /* Mid-batch reads see this line's mode-0 STAT edge (the
+             * PPU_STAT_{BG,OBJ}_MODE0_EDGE_T constants) before the tail tick runs. */
+            if (pgb_if_sample != 0xFFFF && (gb->gb_reg.LCDC & LCDC_ENABLE) &&
+                gb->lcd_mode == LCD_TRANSFER && (gb->gb_reg.STAT & STAT_MODE_0_INTR) &&
+                !gb->direct.stat_line &&
+                (int)(gb->counter.lcd_count + pgb_scale_batch_t(gb, pgb_if_sample)) >=
+                    (int)gb->display.current_mode3_cycles - (int)pgb_tail_stalls(gb, gb->gb_reg.LY))
+            {
+                gb->gb_reg.IF |= LCDC_INTR;
+                gb->direct.intr_pending = 1;
+            }
             const uint8_t v = gb->gb_reg.IF | (__gb_timer_peek(gb, &tima_scratch) ? TIMER_INTR : 0);
             return __gb_hle_read_shared(gb, addr, v);
         }
@@ -3298,6 +3798,47 @@ __section__(".text.cb") static void __gb_mbc7_eeprom_clock(gb_s* gb)
 }
 
 /**
+ * Commit pending TIMA ticks up to the write cycle; returns the remainder.
+ */
+__shell static uint16_t pgb_tima_commit_upto(gb_s* gb)
+{
+    unsigned base = pgb_tima_write_offset;
+    if (base < pgb_div_write_offset)
+        base = pgb_div_write_offset;
+    pgb_tima_write_offset = pgb_write_cycle;
+
+    uint16_t delta = pgb_write_cycle - base;
+    if (!gb->gb_reg.tac_enable || delta == 0)
+        return gb->counter.tima_count;
+    if (gb->lcd_mode == LCD_VBLANK)
+        delta >>= gb->overclock;
+#if PGB_IS_CGB
+    delta >>= gb->cgb_fast_mode_active;
+#endif
+
+    uint16_t threshold = gb->gb_reg.tac_cycles + 1;
+#if PGB_IS_CGB
+    threshold >>= gb->cgb_fast_mode_active;
+#endif
+
+    uint32_t count = gb->counter.tima_count + delta;
+    while (count >= threshold)
+    {
+        count -= threshold;
+        gb->gb_reg.TIMA++;
+        if (gb->gb_reg.TIMA == 0x00)
+        {
+            gb->gb_reg.TIMA = gb->gb_reg.TMA;
+            gb->gb_reg.tima_overflow_delay = 1;
+            gb->gb_reg.IF |= TIMER_INTR;
+            gb->direct.intr_pending = 1;
+        }
+    }
+    gb->counter.tima_count = (uint16_t)count;
+    return count;
+}
+
+/**
  * Internal function used to write bytes.
  */
 __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t val)
@@ -3450,7 +3991,7 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
 
     case 0x8:
     case 0x9:
-        if (__gb_ppu_mode_for_lock(gb) == LCD_TRANSFER)
+        if (__gb_ppu_mode_for_lock(gb, false) == LCD_TRANSFER)
             return;
         if (addr < 0x1800 + VRAM_ADDR)
             gb->vram_base[addr] = reverse_bits_u8(val);
@@ -3616,10 +4157,21 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
 
         if (addr < UNUSED_ADDR)
         {
-            uint8_t mode = __gb_ppu_mode_for_lock(gb);
+            /* OAM DMA bus conflict: CPU writes while the transfer owns the bus are ignored. */
+            if (gb->dma_active)
+            {
+                unsigned wpos = pgb_write_cycle;
+                unsigned a = (unsigned)gb->dma_age + wpos;
+                if (pgb_dma_write_offset && wpos >= pgb_dma_write_offset)
+                    a -= pgb_dma_write_offset;
+                if (a >= gb->dma_start && a <= 648)
+                    return;
+            }
+            uint8_t mode = __gb_ppu_mode_for_lock(gb, false);
             if (mode >= LCD_SEARCH_OAM && mode <= LCD_TRANSFER)
                 return;
             gb->oam[addr - OAM_ADDR] = val;
+            pgb_oam_dirty = 1;
             return;
         }
 
@@ -3637,12 +4189,7 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
         {
             if (gb->direct.sound)
             {
-                uint32_t apu_ts = gb->counter.apu_count;
-                uint32_t in_batch = pgb_write_cycle;
-                if (gb->lcd_mode == LCD_VBLANK)
-                    in_batch >>= gb->overclock;
-                in_batch >>= gb->cgb_fast_mode_active;
-                apu_ts += in_batch;
+                uint32_t apu_ts = gb->counter.apu_count + pgb_scale_batch_t(gb, pgb_write_cycle);
                 APU_CALL_WR(audio_write, &gb->audio, addr, val, apu_ts);
             }
             else
@@ -3806,9 +4353,12 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
         /* Timer Registers */
         case 0x04:
         {
-            uint16_t divider = ((uint16_t)gb->gb_reg.DIV << 8) | (gb->counter.div_count & 0xFF);
+            uint16_t counter_at_write =
+                ((uint16_t)gb->gb_reg.DIV << 8) | (gb->counter.div_count & 0xFF);
+            pgb_tima_commit_upto(gb);
+            counter_at_write += pgb_write_cycle - pgb_div_write_offset;
             bool old_input =
-                gb->gb_reg.tac_enable && ((divider >> gb->gb_reg.tac_input_bit) & 0x01);
+                gb->gb_reg.tac_enable && ((counter_at_write >> gb->gb_reg.tac_input_bit) & 0x01);
             if (preferences_sound_mode == 1)
             {
                 uint8_t div_apu_mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
@@ -3822,6 +4372,9 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
             }
             gb->gb_reg.DIV = 0x00;
             gb->counter.div_count = 0;
+            gb->counter.tima_count = 0;
+            gb->gb_reg.tima_overflow_delay = 0;
+            pgb_div_write_offset = pgb_write_cycle;
             if (old_input)
             {
                 __gb_timer_edge_tick(gb);
@@ -3830,35 +4383,75 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
         }
 
         case 0x05:
+        {
+            uint16_t remainder = pgb_tima_commit_upto(gb);
+            bool overflow = gb->gb_reg.tima_overflow_delay;
+            if (overflow)
+            {
+                if (remainder < 4)
+                {
+                    /* Write inside the reload window cancels the pending TMA reload. */
+                    gb->gb_reg.TIMA = val;
+                    gb->gb_reg.tima_overflow_delay = 0;
+                }
+                else
+                {
+                    gb->gb_reg.tima_overflow_delay = 0;
+                    if (remainder == 4)
+                        return;
+                    gb->gb_reg.TIMA = val;
+                }
+                return;
+            }
             gb->gb_reg.TIMA = val;
             return;
+        }
 
         case 0x06:
+        {
+            uint16_t remainder = pgb_tima_commit_upto(gb);
+            bool overflow = gb->gb_reg.tima_overflow_delay;
+            if (overflow)
+            {
+                if (remainder < 4)
+                    gb->gb_reg.tima_reload_end = 4 - remainder;
+                else
+                    gb->gb_reg.tima_overflow_delay = 0;
+            }
             gb->gb_reg.TMA = val;
-            if (gb->gb_reg.tima_overflow_delay)
+            if (overflow && remainder <= 4)
                 gb->gb_reg.TIMA = val;
             return;
+        }
 
         case 0x07:
         {
             uint16_t divider = ((uint16_t)gb->gb_reg.DIV << 8) | (gb->counter.div_count & 0xFF);
+            divider += pgb_write_cycle - pgb_div_write_offset;
             bool old_tac_enable = gb->gb_reg.tac_enable;
             bool old_input = old_tac_enable && ((divider >> gb->gb_reg.tac_input_bit) & 0x01);
 
-            gb->gb_reg.TAC = val;
+            gb->gb_reg.TAC = val | 0xF8;
             __gb_update_tac(gb);
 
             bool new_tac_enable = gb->gb_reg.tac_enable;
             bool new_input = new_tac_enable && ((divider >> gb->gb_reg.tac_input_bit) & 0x01);
 
-            if (new_tac_enable && old_input && !new_input)
+            /* Enabled timer's phase = the divider's low bits: tima_count
+             * = divider & tac_cycles, recomputed on every TAC write,
+             * falling-edge tick first. */
+            if (new_tac_enable)
+            {
+                if (old_tac_enable && old_input && !new_input)
+                    __gb_timer_edge_tick(gb);
+                gb->counter.tima_count = divider & gb->gb_reg.tac_cycles;
+            }
+            else if (!gb->is_cgb_mode && old_input)
             {
                 __gb_timer_edge_tick(gb);
             }
-            else if (!gb->is_cgb_mode && !new_tac_enable && old_input)
-            {
-                __gb_timer_edge_tick(gb);
-            }
+            /* TAC-off tail drops stale offsets; re-latch. */
+            pgb_tima_write_offset = pgb_write_cycle;
             return;
         }
 
@@ -3891,12 +4484,13 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
 
             if (was_enabled && !is_enabled)
             {
+                gb->direct.lcd_on_grace = 0;
                 gb->counter.lcd_off_count = 0;
+                pgb_lcd_off_offset = pgb_write_cycle;
                 gb->gb_reg.LY = 0;
                 gb->counter.lcd_count = 0;
                 gb->lcd_mode = LCD_HBLANK;
                 gb->gb_reg.STAT &= ~STAT_MODE;
-                gb->direct.stat_line = 0;
                 gb->display.window_clear = 0;
                 gb->direct.wy_latched = 0;
 #if PGB_IS_CGB
@@ -3908,15 +4502,31 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
             }
             else if (!was_enabled && is_enabled)
             {
+                gb->direct.lcd_on_grace = PPU_EARLY_LINE_MAX + 1;
                 gb->counter.lcd_count = 4;
+                pgb_lcd_on_offset = pgb_write_cycle;
                 gb->gb_reg.LY = 0;
                 gb->lcd_mode = LCD_SEARCH_OAM;
                 gb->gb_reg.STAT = (gb->gb_reg.STAT & ~STAT_MODE) | gb->lcd_mode;
-                gb->direct.stat_line = 0;
                 gb->direct.first_scanline_besu_skip = 1;
                 pgb_bgp_evt_count = 0;
                 pgb_bgp_line_init = gb->gb_reg.BGP;
                 __gb_update_lyc_and_stat_irq__cgb(gb);
+
+                /* Hardware discards the first frame after LCD-on */
+                *pgb_lcd_first_frame_slot(gb) = 1;
+                {
+                    const uint32_t fill_word = 0xFFFFFFFFu;
+                    for (int i = 0; i < LCD_BUFFER_BYTES / 4; i++)
+                        ((uint32_t*)gb->lcd)[i] = fill_word;
+                    if (pgb_dirty_prev && pgb_dirty_flags && !pgb_dirty_skip)
+                    {
+                        for (int i = 0; i < LCD_BUFFER_BYTES / 4; i++)
+                            ((uint32_t*)pgb_dirty_prev)[i] = fill_word;
+                        for (int i = 0; i < LCD_HEIGHT / 16; i++)
+                            pgb_dirty_flags[i] = 0xFFFF;
+                    }
+                }
             }
             return;
         }
@@ -3969,12 +4579,18 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
 
         /* DMA Register */
         case 0x46:
-            /* val % 0xF1: removing this causes visible gfx glitches.
-             * Undocumented but required for compatibility. */
-            gb->gb_reg.DMA = (val % 0xF1);
-            gb->dma_src = ((uint16_t)(val % 0xF1)) << 8;
+            /* Any source page; $E0-$FF reads via WRAM echo. */
+            if (gb->dma_active)
+                gb->dma_start = 4; /* bus stays blocked from the previous transfer */
+            else
+                gb->dma_start = 12;
+            gb->gb_reg.DMA = val;
+            gb->dma_src = (uint16_t)(val << 8);
             gb->dma_dest = 0;
+            gb->dma_age = 0;
             gb->dma_active = true;
+            /* batch_cycles isn't final yet; latch for the next instruction. */
+            pgb_dma_write_pending = 1;
             return;
 
         /* DMG Palette Registers */
@@ -4046,6 +4662,7 @@ struct sprite_data
 };
 #pragma pack(pop)
 
+#if CPU_VALIDATE == 1
 __shell static unsigned __gb_run_instruction(gb_s* gb, uint8_t opcode)
 {
     static const uint8_t op_cycles[0x100] = {
@@ -4127,6 +4744,7 @@ _0x01:
 
 _0x02:
     { /* LD (BC), A */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         __gb_write_full(gb, gb->cpu_reg.bc, gb->cpu_reg.a);
         goto exit;
     }
@@ -4174,6 +4792,7 @@ _0x07:
 _0x08:
     { /* LD (imm), SP */
         uint16_t temp = __gb_read_full(gb, gb->cpu_reg.pc++);
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + 16);
         temp |= __gb_read_full(gb, gb->cpu_reg.pc++) << 8;
         __gb_write_full(gb, temp++, gb->cpu_reg.sp & 0xFF);
         __gb_write_full(gb, temp, gb->cpu_reg.sp >> 8);
@@ -4192,6 +4811,7 @@ _0x09:
 
 _0x0A:
     { /* LD A, (BC) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.a = __gb_read_full(gb, gb->cpu_reg.bc);
         goto exit;
     }
@@ -4304,6 +4924,7 @@ _0x11:
 
 _0x12:
     { /* LD (DE), A */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         __gb_write_full(gb, gb->cpu_reg.de, gb->cpu_reg.a);
         goto exit;
     }
@@ -4368,6 +4989,7 @@ _0x19:
 
 _0x1A:
     { /* LD A, (DE) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.a = __gb_read_full(gb, gb->cpu_reg.de);
         goto exit;
     }
@@ -4436,6 +5058,7 @@ _0x21:
 
 _0x22:
     { /* LDI (HL), A */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.a);
         gb->cpu_reg.hl++;
         goto exit;
@@ -4593,6 +5216,7 @@ _0x31:
 
 _0x32:
     { /* LD (HL), A */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.a);
         gb->cpu_reg.hl--;
         goto exit;
@@ -4606,9 +5230,12 @@ _0x33:
 
 _0x34:
     { /* INC (HL) */
+        /* Read access at +8, write at instruction end. */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + 8);
         uint8_t temp = __gb_read_full(gb, gb->cpu_reg.hl) + 1;
         gb->cpu_reg.f_bits.z = (temp == 0x00);
         gb->cpu_reg.f_bits.n = 0;
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.f_bits.h = ((temp & 0x0F) == 0x00);
         __gb_write_full(gb, gb->cpu_reg.hl, temp);
         goto exit;
@@ -4616,9 +5243,12 @@ _0x34:
 
 _0x35:
     { /* DEC (HL) */
+        /* Read access at +8, write at instruction end. */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + 8);
         uint8_t temp = __gb_read_full(gb, gb->cpu_reg.hl) - 1;
         gb->cpu_reg.f_bits.z = (temp == 0x00);
         gb->cpu_reg.f_bits.n = 1;
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.f_bits.h = ((temp & 0x0F) == 0x0F);
         __gb_write_full(gb, gb->cpu_reg.hl, temp);
         goto exit;
@@ -4626,6 +5256,7 @@ _0x35:
 
 _0x36:
     { /* LD (HL), imm */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         __gb_write_full(gb, gb->cpu_reg.hl, __gb_read_full(gb, gb->cpu_reg.pc++));
         goto exit;
     }
@@ -4990,36 +5621,42 @@ _0x6F:
     }
 
 _0x70:
+    pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
     { /* LD (HL), B */
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.b);
         goto exit;
     }
 
 _0x71:
+    pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
     { /* LD (HL), C */
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.c);
         goto exit;
     }
 
 _0x72:
+    pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
     { /* LD (HL), D */
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.d);
         goto exit;
     }
 
 _0x73:
+    pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
     { /* LD (HL), E */
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.e);
         goto exit;
     }
 
 _0x74:
+    pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
     { /* LD (HL), H */
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.h);
         goto exit;
     }
 
 _0x75:
+    pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
     { /* LD (HL), L */
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.l);
         goto exit;
@@ -5064,6 +5701,7 @@ _0x76:
 
 _0x77:
     { /* LD (HL), A */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         __gb_write_full(gb, gb->cpu_reg.hl, gb->cpu_reg.a);
         goto exit;
     }
@@ -5106,6 +5744,7 @@ _0x7D:
 
 _0x7E:
     { /* LD A, (HL) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.a = __gb_read_full(gb, gb->cpu_reg.hl);
         goto exit;
     }
@@ -5183,6 +5822,7 @@ _0x85:
 
 _0x86:
     { /* ADD A, (HL) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         uint8_t hl = __gb_read_full(gb, gb->cpu_reg.hl);
         uint16_t temp = gb->cpu_reg.a + hl;
         gb->cpu_reg.f_bits.z = ((temp & 0xFF) == 0x00);
@@ -5272,6 +5912,7 @@ _0x8D:
 
 _0x8E:
     { /* ADC A, (HL) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         uint8_t val = __gb_read_full(gb, gb->cpu_reg.hl);
         uint16_t temp = gb->cpu_reg.a + val + gb->cpu_reg.f_bits.c;
         gb->cpu_reg.f_bits.z = ((temp & 0xFF) == 0x00);
@@ -5361,6 +6002,7 @@ _0x95:
 
 _0x96:
     { /* SUB (HL) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         uint8_t val = __gb_read_full(gb, gb->cpu_reg.hl);
         uint16_t temp = gb->cpu_reg.a - val;
         gb->cpu_reg.f_bits.z = ((temp & 0xFF) == 0x00);
@@ -5449,6 +6091,7 @@ _0x9D:
 
 _0x9E:
     { /* SBC A, (HL) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         uint8_t val = __gb_read_full(gb, gb->cpu_reg.hl);
         uint16_t temp = gb->cpu_reg.a - val - gb->cpu_reg.f_bits.c;
         gb->cpu_reg.f_bits.z = ((temp & 0xFF) == 0x00);
@@ -5530,6 +6173,7 @@ _0xA5:
 
 _0xA6:
     { /* AND B */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.a = gb->cpu_reg.a & __gb_read_full(gb, gb->cpu_reg.hl);
         gb->cpu_reg.f_bits.z = (gb->cpu_reg.a == 0x00);
         gb->cpu_reg.f_bits.n = 0;
@@ -5609,6 +6253,7 @@ _0xAD:
 
 _0xAE:
     { /* XOR (HL) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.a = gb->cpu_reg.a ^ __gb_read_full(gb, gb->cpu_reg.hl);
         gb->cpu_reg.f_bits.z = (gb->cpu_reg.a == 0x00);
         gb->cpu_reg.f_bits.n = 0;
@@ -5689,6 +6334,7 @@ _0xB5:
 
 _0xB6:
     { /* OR (HL) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.a = gb->cpu_reg.a | __gb_read_full(gb, gb->cpu_reg.hl);
         gb->cpu_reg.f_bits.z = (gb->cpu_reg.a == 0x00);
         gb->cpu_reg.f_bits.n = 0;
@@ -5768,6 +6414,7 @@ _0xBD:
 
 _0xBE:
     { /* CP B */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         uint8_t val = __gb_read_full(gb, gb->cpu_reg.hl);
         uint16_t temp = gb->cpu_reg.a - val;
         gb->cpu_reg.f_bits.z = ((temp & 0xFF) == 0x00);
@@ -6128,6 +6775,9 @@ _0xDF:
 
 _0xE0:
     { /* LD (0xFF00+imm), A */
+        /* Latch base -4: the timer grid anchor and LCD-on/off rebase are
+         * phase-locked to it. */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles - 4);
         __gb_write_full(gb, 0xFF00 | __gb_read_full(gb, gb->cpu_reg.pc++), gb->cpu_reg.a);
         goto exit;
     }
@@ -6141,6 +6791,8 @@ _0xE1:
 
 _0xE2:
     { /* LD (C), A */
+        /* Latch base -4, same reason as E0. */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles - 4);
         __gb_write_full(gb, 0xFF00 | gb->cpu_reg.c, gb->cpu_reg.a);
         goto exit;
     }
@@ -6193,6 +6845,7 @@ _0xE9:
 _0xEA:
     { /* LD (imm), A */
         uint16_t addr = __gb_read_full(gb, gb->cpu_reg.pc++);
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         addr |= __gb_read_full(gb, gb->cpu_reg.pc++) << 8;
         __gb_write_full(gb, addr, gb->cpu_reg.a);
         goto exit;
@@ -6218,7 +6871,12 @@ _0xEF:
 
 _0xF0:
     { /* LD A, (0xFF00+imm) */
-        gb->cpu_reg.a = __gb_read_full(gb, 0xFF00 | __gb_read_full(gb, gb->cpu_reg.pc++));
+        uint8_t lo = __gb_read_full(gb, gb->cpu_reg.pc++);
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles - 4);
+        if ((0xFF00 | lo) == 0xFF05 && !gb->gb_reg.tima_overflow_delay && pgb_tima_write_offset &&
+            !pgb_div_write_offset)
+            pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
+        gb->cpu_reg.a = __gb_read_full(gb, 0xFF00 | lo);
         goto exit;
     }
 
@@ -6235,6 +6893,7 @@ _0xF1:
 
 _0xF2:
     { /* LD A, (C) */
+        pgb_write_cycle = (uint16_t)(pgb_batch_elapsed + inst_cycles);
         gb->cpu_reg.a = __gb_read_full(gb, 0xFF00 | gb->cpu_reg.c);
         goto exit;
     }
@@ -6297,13 +6956,17 @@ _0xFA:
     { /* LD A, (imm) */
         uint16_t addr = __gb_read_full(gb, gb->cpu_reg.pc++);
         addr |= __gb_read_full(gb, gb->cpu_reg.pc++) << 8;
+        pgb_write_cycle =
+            (uint16_t)(pgb_batch_elapsed + (addr == 0xFF05 ? inst_cycles : inst_cycles - 4));
         gb->cpu_reg.a = __gb_read_full(gb, addr);
         goto exit;
     }
 
 _0xFB:
     { /* EI */
-        gb->gb_ime_countdown = 2;
+        /* One-shot delay: don't extend one already in flight. */
+        if (gb->gb_ime_countdown == 0)
+            gb->gb_ime_countdown = 2;
         goto exit;
     }
 
@@ -6349,6 +7012,7 @@ _invalid:
 exit:
     return inst_cycles;
 }
+#endif
 
 __shell static void __gb_interrupt(gb_s* gb)
 {
@@ -6364,7 +7028,14 @@ __shell static void __gb_interrupt(gb_s* gb)
 
         /* Save IF before push - protects against SP overlapping IF register
          * (SP == 0xFF10 or 0xFF11) which corrupts IF via the push. */
-        uint8_t pending_if = gb->gb_reg.IF;
+        const uint8_t interrupt_flags = gb->gb_reg.IF;
+        uint8_t pending_if = interrupt_flags;
+
+        /* Only the upper PC push can change IE early enough to affect the
+         * priority decision. SP=1 writes IE with the lower byte, too late. */
+        const uint8_t dispatch_ie =
+            (gb->cpu_reg.sp == 0x0000) ? (gb->cpu_reg.pc >> 8) : gb->gb_reg.IE;
+        const bool cancelled = (pending_if & dispatch_ie & ANY_INTR) == 0;
 
         /* Push Program Counter */
         if (gb->is_cgb_mode)
@@ -6372,39 +7043,38 @@ __shell static void __gb_interrupt(gb_s* gb)
         else
             __gb_push16__dmg(gb, gb->cpu_reg.pc);
 
-        /* IE push bug: if SP overlapped $FFFF during push, the IE register
-         * was updated mid-dispatch. The priority chain must re-evaluate
-         * with the possibly-changed IE. */
-        if (gb->cpu_reg.sp == 0xFFFE || gb->cpu_reg.sp == 0xFFFF)
-            pending_if &= gb->gb_reg.IE;
-
         /* Call interrupt handler if required. */
-        if (pending_if & gb->gb_reg.IE & VBLANK_INTR)
+        if (pending_if & dispatch_ie & VBLANK_INTR)
         {
             gb->cpu_reg.pc = VBLANK_INTR_ADDR;
             pending_if ^= VBLANK_INTR;
         }
-        else if (pending_if & gb->gb_reg.IE & LCDC_INTR)
+        else if (pending_if & dispatch_ie & LCDC_INTR)
         {
             gb->cpu_reg.pc = LCDC_INTR_ADDR;
             pending_if ^= LCDC_INTR;
         }
-        else if (pending_if & gb->gb_reg.IE & TIMER_INTR)
+        else if (pending_if & dispatch_ie & TIMER_INTR)
         {
             gb->cpu_reg.pc = TIMER_INTR_ADDR;
             pending_if ^= TIMER_INTR;
         }
-        else if (pending_if & gb->gb_reg.IE & SERIAL_INTR)
+        else if (pending_if & dispatch_ie & SERIAL_INTR)
         {
             gb->cpu_reg.pc = SERIAL_INTR_ADDR;
             pending_if ^= SERIAL_INTR;
         }
-        else if (pending_if & gb->gb_reg.IE & CONTROL_INTR)
+        else if (pending_if & dispatch_ie & CONTROL_INTR)
         {
             gb->cpu_reg.pc = CONTROL_INTR_ADDR;
             pending_if ^= CONTROL_INTR;
         }
 
+        if (cancelled)
+        {
+            gb->cpu_reg.pc = 0x0000;
+            pending_if = interrupt_flags;
+        }
         gb->gb_reg.IF = pending_if | 0xE0;
     }
 }
@@ -6453,6 +7123,8 @@ __section__(".rare") void gb_state_save(gb_s* gb, char* out)
 // size, and rom needs to be already loaded.
 __section__(".rare") const char* gb_state_load(gb_s* gb, const char* const in, size_t size)
 {
+    pgb_oam_dirty = 1;
+
     // at least enough to read save header, rom header, and gb struct fields
     if (size < sizeof(struct StateHeader) + sizeof(gb_s) + ROM_HEADER_SIZE)
     {
@@ -7192,12 +7864,6 @@ __rare_shell static u8 __gb_invalid_instruction(gb_s* restrict gb, uint8_t opcod
 #define $__(x, y) x##__##y
 #define $_(x, y) $__(x, y)
 #define $(x) $_(x, PGB_TEMPLATE)
-
-// Dirty-line tracking globals. Set by frontend before run_frame.
-// Defined in game_scene.c
-extern uint8_t* pgb_dirty_prev;
-extern uint16_t* pgb_dirty_flags;
-extern uint8_t pgb_dirty_skip;
 
 // ------------ DMG ------------
 

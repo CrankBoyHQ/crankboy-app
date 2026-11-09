@@ -60,10 +60,12 @@ SECTIONS
         __itcm_dmg_start = .;
 			*(.itcm.dmg.short)
 			. = ALIGN(32); . += 0x6;
-			*(.itcm.dmg.cb)
-			. = ALIGN(32);
 			*(.itcm.dmg.micro)
         __itcm_dmg_a_end = .;
+		. = ALIGN(32);
+        __itcm_dmg_cb_start = .;
+			*(.itcm.dmg.cb)
+        __itcm_dmg_cb_end = .;
 		. = ALIGN(32);
         __itcm_dmg_batch_start = .;
 			*(.itcm.dmg)
@@ -78,10 +80,12 @@ SECTIONS
         __itcm_cgb_start = .;
 			*(.itcm.cgb.short)
 			. = ALIGN(32); . += 0x6;
-			*(.itcm.cgb.cb)
-			. = ALIGN(32);
 			*(.itcm.cgb.micro)
         __itcm_cgb_a_end = .;
+		. = ALIGN(32);
+        __itcm_cgb_cb_start = .;
+			*(.itcm.cgb.cb)
+        __itcm_cgb_cb_end = .;
 		. = ALIGN(32);
         __itcm_cgb_batch_start = .;
 			*(.itcm.cgb)
