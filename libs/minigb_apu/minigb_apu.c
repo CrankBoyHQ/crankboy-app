@@ -68,6 +68,7 @@ static uint16_t s_apu_tick_rem_accum;  // fractional interval, 512ths of a sampl
  * mode (the renderer's c->val advances at sample granularity, too coarse for
  * the access quirk). Transient, replay-only; never serialized. */
 static bool s_ch3_cursor_valid;
+static bool s_ch3_fetch_started;
 static uint8_t s_ch3_cursor_pos;    // sample index 0-31
 static uint32_t s_ch3_step_period;  // apu_count cycles per step: 2 * (2048 - freq)
 static int64_t s_ch3_last_step;     // apu_count of most recent step (may precede frame start)
@@ -109,6 +110,7 @@ __shell static void ch3_cursor_reanchor(const audio_data* audio, uint32_t apu_co
     const chan* c = &audio->chans[2];
     s_ch3_cursor_pos = c->val & 31;
     s_ch3_step_period = ch3_step_period(c);
+    s_ch3_fetch_started = false;
     // freq_counter holds fractional progress toward the next step;
     // backdate last_step by it.
     uint32_t frac = (uint32_t)(((uint64_t)c->freq_counter * s_ch3_step_period +
@@ -135,16 +137,7 @@ __shell static void ch3_cursor_advance(const audio_data* audio, uint32_t apu_cou
     uint32_t steps = (uint32_t)(dist / s_ch3_step_period);
     s_ch3_cursor_pos = (s_ch3_cursor_pos + steps) & 31;
     s_ch3_last_step += (int64_t)steps * s_ch3_step_period;
-}
-
-/* DMG write window: the write's 4-dot bus transaction must overlap CH3's byte
- * read (writes are timestamped at their end). */
-static inline bool ch3_cursor_just_read(uint32_t apu_count)
-{
-    int64_t last_byte_read =
-        s_ch3_last_step - ((s_ch3_cursor_pos & 1) ? (int64_t)s_ch3_step_period : 0);
-    int64_t delta = (int64_t)apu_count - last_byte_read;
-    return delta >= 0 && delta <= 4;
+    s_ch3_fetch_started = true;
 }
 
 /* Fractional CH3 gain for NR32 PDM (Pokemon Yellow cries): per-sample
@@ -236,7 +229,7 @@ static inline __attribute__((always_inline)) int get_audio_sample_rate(void)
 static uint32_t precomputed_noise_freqs[8][16];
 
 static inline __attribute__((always_inline)) bool calculate_new_sweep_freq(
-    audio_data* audio, chan* c, int i
+    audio_data* audio, chan* c, int i, bool allow_second
 );
 
 static inline __attribute__((always_inline)) void set_note_freq(chan* c, const uint32_t freq)
@@ -271,6 +264,10 @@ __shell void __apu_div_tick_detect(audio_data* audio, uint8_t old_div, uint8_t i
 
 __shell void audio_div_apu_tick(audio_data* audio)
 {
+    // Frame sequencer stops while the APU is powered off.
+    if ((audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] & 0x80) == 0)
+        return;
+
     if (audio->skip_next_apu_tick)
     {
         audio->skip_next_apu_tick = false;
@@ -282,13 +279,14 @@ __shell void audio_div_apu_tick(audio_data* audio)
 
     chan* chans = audio->chans;
 
-    // Length timer: 256 Hz (steps 0, 2, 4, 6).
+    // Length timer: 256 Hz (steps 0, 2, 4, 6). Clocks even when the
+    // channel is disabled; only len_enable gates it.
     if ((step & 1) == 0)
     {
         for (int i = 0; i < 4; i++)
         {
             chan* c = chans + i;
-            if (!c->enabled || !c->len_enabled)
+            if (!c->len_enabled)
                 continue;
             uint16_t remaining = (uint16_t)(c->len.inc >> 16);
             if (remaining == 0)
@@ -365,35 +363,24 @@ __shell void audio_div_apu_tick(audio_data* audio)
         }
     }
 
-    // Sweep: 128 Hz (steps 2, 6). Decrement divider; when zero, recalculate.
+    // Sweep: 128 Hz (steps 2, 6). Divider always counts (period 0 = 8);
+    // calculation at expiry only when the period is non-zero.
     if (step == 2 || step == 6)
     {
         chan* c0 = chans + 0;
-        if (c0->enabled && c0->sweep.enabled && c0->sweep.rate > 0)
+        if (c0->enabled && c0->sweep.enabled)
         {
             c0->sweep.divider--;
             if (c0->sweep.divider == 0)
             {
-                c0->sweep.divider = c0->sweep.rate;
+                c0->sweep.divider = c0->sweep.rate ? c0->sweep.rate : 8;
 
-                if (calculate_new_sweep_freq(audio, c0, 0))
-                    goto sweep_done;
-
-                if (c0->sweep.shift > 0)
+                if (c0->sweep.rate > 0)
                 {
-                    uint16_t second;
-                    second = c0->sweep.freq >> c0->sweep.shift;
-                    if (!c0->sweep_up)
-                    {
-                        second = c0->sweep.freq - second;
-                        c0->sweep.did_subtract = true;
-                    }
-                    else
-                    {
-                        second = c0->sweep.freq + second;
-                    }
-                    if (second > 2047)
-                        chan_enable(audio, 0, 0);
+                    if (c0->sweep.did_subtract)
+                        c0->sweep.did_subtract = false;  // negation-once: skip this calc
+                    else if (calculate_new_sweep_freq(audio, c0, 0, true))
+                        goto sweep_done;
                 }
             }
         }
@@ -485,7 +472,7 @@ static inline __attribute__((always_inline)) void apply_nrx2(
 }
 
 static inline __attribute__((always_inline)) bool calculate_new_sweep_freq(
-    audio_data* audio, chan* c, int i
+    audio_data* audio, chan* c, int i, bool allow_second
 )
 {
     uint16_t new_freq;
@@ -512,6 +499,19 @@ static inline __attribute__((always_inline)) bool calculate_new_sweep_freq(
     {
         c->freq = new_freq;
         c->sweep.freq = new_freq;
+
+        // Hardware: an updating clock calculates a second time; only the
+        // overflow check applies.
+        if (allow_second)
+        {
+            uint16_t second = c->sweep_up ? new_freq + (new_freq >> c->sweep.shift)
+                                          : new_freq - (new_freq >> c->sweep.shift);
+            if (second > 2047)
+            {
+                chan_enable(audio, i, 0);
+                return true;
+            }
+        }
     }
 
     return false;  // Channel still active
@@ -1122,7 +1122,7 @@ __apu_sample_gen static void update_noise(
     }
 }
 
-__apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i)
+__apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i, uint32_t apu_count)
 {
     chan* chans = audio->chans;
     chan* c = chans + i;
@@ -1136,7 +1136,8 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i)
     if ((i == 0 || i == 1) && preferences_sound_mode == 2)
         c->sample_surpressed = !c->enabled;
 
-    chan_enable(audio, i, 1);
+    if (c->powered)
+        chan_enable(audio, i, 1);
     c->volume = c->volume_init;
 
     // volume envelope
@@ -1204,16 +1205,16 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i)
                 c->sweep.divider++;
         }
 
+        c->sweep.counter = 0;
+        c->sweep.did_subtract = false;
+
         if (c->sweep.shift > 0)
         {
-            if (calculate_new_sweep_freq(audio, c, i))
+            if (calculate_new_sweep_freq(audio, c, i, false))
             {
                 return;
             }
         }
-
-        c->sweep.counter = 0;
-        c->sweep.did_subtract = false;
     }
 
     int len_max = 64;
@@ -1222,25 +1223,34 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i)
     {  // wave
         len_max = 256;
         // DMG wave RAM corruption on re-trigger when channel is about to read a sample.
-        if (wave_was_active && c->freq_inc > 0 &&
-            c->freq_counter + c->freq_inc >= (uint32_t)get_audio_sample_rate())
         {
-            gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
-            if (!gb->is_cgb_mode)
+            bool about_to_fetch;
+            if (s_ch3_cursor_valid && s_ch3_fetch_started)
+                about_to_fetch = (uint32_t)apu_count ==
+                                 (uint32_t)(s_ch3_last_step + (int64_t)s_ch3_step_period - 1);
+            else
+                about_to_fetch = c->freq_inc > 0 &&
+                                 c->freq_counter + c->freq_inc >= (uint32_t)get_audio_sample_rate();
+            if (wave_was_active && about_to_fetch)
             {
-                uint8_t* wave_ram = audio_mem(audio) + (0xFF30 - AUDIO_ADDR_COMPENSATION);
-                int byte_idx = ((c->val + 1) >> 1) & 0xF;
-                if (byte_idx < 4)
+                gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
+                if (!gb->is_cgb_mode)
                 {
-                    wave_ram[0] = wave_ram[byte_idx];
-                }
-                else
-                {
-                    int aligned = byte_idx & ~3;
-                    wave_ram[0] = wave_ram[aligned + 0];
-                    wave_ram[1] = wave_ram[aligned + 1];
-                    wave_ram[2] = wave_ram[aligned + 2];
-                    wave_ram[3] = wave_ram[aligned + 3];
+                    int byte_idx = s_ch3_cursor_valid ? (s_ch3_cursor_pos >> 1) & 0xF
+                                                      : ((c->val + 1) >> 1) & 0xF;
+                    uint8_t* wave_ram = audio_mem(audio) + (0xFF30 - AUDIO_ADDR_COMPENSATION);
+                    if (byte_idx < 4)
+                    {
+                        wave_ram[0] = wave_ram[byte_idx];
+                    }
+                    else
+                    {
+                        int aligned = byte_idx & ~3;
+                        wave_ram[0] = wave_ram[aligned + 0];
+                        wave_ram[1] = wave_ram[aligned + 1];
+                        wave_ram[2] = wave_ram[aligned + 2];
+                        wave_ram[3] = wave_ram[aligned + 3];
+                    }
                 }
             }
         }
@@ -1257,26 +1267,34 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i)
 
     c->envelope_smooth = (int32_t)c->volume << 8;
 
-    // Always reload length on trigger (hardware restarts the timer).
-    int load = len_max - c->len.load;
-
-    // Accurate mode also applies the obscure max-1 reload (63 vs 64) when
-    // the next DIV-APU step doesn't clock the length counter.
-    if (preferences_sound_mode == 2)
+    // DMG: trigger reloads length only if it expired (counter 0).
+    gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
+    uint16_t remaining = (uint16_t)(c->len.inc >> 16);
+    if (remaining == 0 || gb->is_cgb_mode)
     {
-        uint8_t div_apu_next = (audio->div_apu_step + 1) & 7;
-        bool next_doesnt_clock_len = (div_apu_next & 1) != 0;
+        int load = len_max - c->len.load;
+        // DMG: an expired counter reloads to maximum; the NRx1 field
+        // only feeds the write path.
+        if (!gb->is_cgb_mode)
+            load = len_max;
 
-        if (next_doesnt_clock_len && c->len_enabled && load == len_max)
-            load = len_max - 1;
+        // Obscure max-1 reload (63 vs 64) when the next DIV-APU step
+        // doesn't clock the length counter.
+        {
+            uint8_t div_apu_next = (audio->div_apu_step + 1) & 7;
+            bool next_doesnt_clock_len = (div_apu_next & 1) != 0;
+
+            if (next_doesnt_clock_len && c->len_enabled && load == len_max)
+                load = len_max - 1;
+        }
+
+        c->len.inc = 256 | ((uint32_t)load << 16);
     }
-
-    c->len.inc = 256 | ((uint32_t)load << 16);
     c->len.counter = 0;
 }
 
 /* Read audio register (0xFF10 <= addr <= 0xFF3F, unchecked). */
-uint8_t audio_read(audio_data* audio, const uint16_t addr)
+uint8_t audio_read(audio_data* audio, const uint16_t addr, uint32_t apu_count)
 { /* clang-format off */
     static const uint8_t ortab[] =
     {
@@ -1291,24 +1309,33 @@ uint8_t audio_read(audio_data* audio, const uint16_t addr)
     };
     /* clang-format on */
 
-    /* Wave RAM reads during CH3 playback return the byte currently being read.
-     * DMG: 0xFF unless the access coincides with CH3's read (just_read). */
+    /* While CH3 plays: DMG reads return 0xFF unless the access overlaps
+     * CH3's fetch; CGB returns the last-read byte. */
     if (addr >= 0xFF30 && addr <= 0xFF3F)
     {
         chan* c = &audio->chans[2];
         if (c->powered && c->enabled)
         {
             gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
-            uint8_t wave_idx = c->val >> 1;
+
+            if (s_ch3_cursor_valid)
+                ch3_cursor_advance(audio, apu_count);
+            else
+            {
+                ch3_cursor_reanchor(audio, apu_count);
+                s_ch3_cursor_valid = true;
+            }
 
             if (!gb->is_cgb_mode)
             {
-                // DMG: CPU can only read wave RAM during same cycle CH3 reads.
-                if (!c->wave.just_read)
+                // DMG: reads land only within a cycle of CH3's fetch.
+                if (!s_ch3_fetch_started || apu_count - s_ch3_last_step > 1)
                     return 0xFF;
             }
             c->wave.just_read = false;
-            return audio_mem(audio)[0xFF30 + wave_idx - AUDIO_ADDR_COMPENSATION];
+            return audio_mem(
+                audio
+            )[0xFF30 + ((s_ch3_cursor_pos >> 1) & 0xF) - AUDIO_ADDR_COMPENSATION];
         }
     }
 
@@ -1379,6 +1406,10 @@ __apu_write void audio_write(
             s_apu_replay_overflow = true;
         }
     }
+
+    if (s_ch3_cursor_valid)
+        ch3_cursor_advance(audio, apu_count);
+
     uint_fast8_t i;
     chan* chans = audio->chans;
 
@@ -1387,6 +1418,8 @@ __apu_write void audio_write(
         bool was_on = (audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] & 0x80) != 0;
         audio_mem(audio)[addr - AUDIO_ADDR_COMPENSATION] = val & 0x80;
         // On APU power off, clear all registers apart from wave RAM.
+        // Shadows of cleared registers drop too; CH4's frequency state
+        // survives (DMG power-off leaves NR44-adjacent state alone).
         if ((val & 0x80) == 0)
         {
             for (int r = 0; r < 0xFF26 - AUDIO_ADDR_COMPENSATION; r++)
@@ -1397,23 +1430,31 @@ __apu_write void audio_write(
             chans[2].wave.sample = 0;
             chans[2].wave.pulsed = false;
             chans[3].enabled = false;
+            for (int i = 0; i < 4; i++)
+            {
+                chans[i].len_enabled = 0;
+                chans[i].powered = 0;
+                if (i < 3)
+                {
+                    chans[i].freq = 0;
+                    chans[i].freq_counter = 0;
+                }
+            }
             audio->div_apu_step = 0;
             audio->skip_next_apu_tick = false;
         }
         else if (!was_on)
         {
+            // CGB: power-up resets the length counters (DMG leaves them).
             gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
-            uint8_t mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
-            if (gb->gb_reg.DIV & mask)
-                audio->skip_next_apu_tick = true;
+            if (gb->is_cgb_mode)
+                for (int i = 0; i < 4; i++)
+                    chans[i].len.inc = 0;
 
-            /* CGB fast mode: DIV runs at 2x with a 7-bit sub-count, so the
-             * frame sequencer (512 Hz) sits on DIV bits 4-6 instead of 3-5. */
-            uint32_t reg_div16 = ((uint32_t)gb->gb_reg.DIV << (gb->cgb_fast_mode_active ? 7 : 8)) |
-                                 gb->counter.div_count;
-            int S_pon = (reg_div16 >> 11) & 7;
-            int a = ((reg_div16 & 0x7FF) >= 1023) ? 1 : 0;
-            audio->div_apu_step = (S_pon + a - 1) & 7;
+            // Hardware: power-on arms the frame sequencer so the next
+            // DIV-APU boundary (≤8192 T away) fires a length tick.
+            audio->div_apu_step = 7;
+            audio->skip_next_apu_tick = false;
 
             /* Capture the phase for replay (replay re-runs audio_write with
              * post-frame DIV). Store it in the just-logged event. */
@@ -1427,15 +1468,35 @@ __apu_write void audio_write(
     }
 
     /* Ignore register writes if APU powered off, except wave RAM (always
-     * accessible; CH3 can't be active, so no redirect needed). */
+     * accessible; CH3 can't be active, so no redirect needed). DMG exception:
+     * NRx1 writes still reload the length counter, but the register byte
+     * itself is not written. */
     if (audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] == 0x00)
     {
+        gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
         if (addr >= 0xFF30 && addr <= 0xFF3F)
         {
             audio->chans[2].wave.sum_valid = false;
             audio_mem(audio)[addr - AUDIO_ADDR_COMPENSATION] = val;
             if (s_wave_render_src)
                 s_wave_render_src[addr - 0xFF30] = val;
+        }
+        else if (!gb->is_cgb_mode)
+        {
+            uint_fast8_t li;
+            switch (addr)
+            {
+            case 0xFF11:
+            case 0xFF16:
+            case 0xFF20:
+                li = (addr - AUDIO_ADDR_COMPENSATION) / 5;
+                audio->chans[li].len.inc = 256u | ((64u - (val & 0x3f)) << 16);
+                break;
+            case 0xFF1B:
+                li = (addr - AUDIO_ADDR_COMPENSATION) / 5;
+                audio->chans[li].len.inc = 256u | ((256u - val) << 16);
+                break;
+            }
         }
         return;
     }
@@ -1452,16 +1513,14 @@ __apu_write void audio_write(
             gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
             if (!gb->is_cgb_mode)
             {
-                bool can_access =
-                    s_ch3_cursor_valid ? ch3_cursor_just_read(apu_count) : c->wave.just_read;
+                bool can_access = s_ch3_cursor_valid
+                                      ? (s_ch3_fetch_started && apu_count - s_ch3_last_step <= 1)
+                                      : c->wave.just_read;
                 if (!can_access)
                     return;
             }
-            uint8_t wave_idx = (s_ch3_cursor_valid ? s_ch3_cursor_pos : (uint8_t)c->val) >> 1;
-            // CGB: on the exact fetch cycle the channel's fetch wins and the
-            // access targets the next byte (vba-m 912cc37).
-            if (s_ch3_cursor_valid && apu_count == s_ch3_last_step && !(s_ch3_cursor_pos & 1))
-                wave_idx = (wave_idx + 1) & 0xF;
+            uint8_t wave_idx = s_ch3_cursor_valid ? ((s_ch3_cursor_pos >> 1) & 0xF)
+                                                  : (((uint8_t)c->val) >> 1) & 0xF;
             c->wave.sum_valid = false;
             audio_mem(audio)[0xFF30 + wave_idx - AUDIO_ADDR_COMPENSATION] = val;
             if (s_wave_render_src)
@@ -1492,7 +1551,8 @@ __apu_write void audio_write(
             chans[0].sweep.rate = 0;
             chans[0].sweep.inc = 0;
             chans[0].sweep.enabled = (chans[0].sweep.shift != 0);
-            chans[0].sweep.divider = 0;
+            // Timer treats period 0 as 8.
+            chans[0].sweep.divider = 8;
         }
         else
         {
@@ -1526,7 +1586,10 @@ __apu_write void audio_write(
     {
         gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
         uint8_t old_val = audio_mem(audio)[addr - AUDIO_ADDR_COMPENSATION];
+        bool dac_was_on = chans[i].powered;
         apply_nrx2(chans, i, val, old_val, gb->is_cgb_mode);
+        if (dac_was_on && !chans[i].powered && chans[i].enabled)
+            chan_enable(audio, i, 0);
     }
     break;
 
@@ -1544,6 +1607,12 @@ __apu_write void audio_write(
     {
         static const uint8_t duty_lookup[] = {0x80, 0x81, 0xE1, 0x7E};
         chans[i].len.load = val & 0x3f;
+        gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
+        if (!gb->is_cgb_mode)
+        {
+            // DMG: NRx1 write reloads the live length (0 = 64).
+            chans[i].len.inc = 256u | ((64u - (val & 0x3f)) << 16);
+        }
         if (i < 2)
         {  // Only for square channels
             chans[i].square.duty = duty_lookup[val >> 6];
@@ -1553,6 +1622,14 @@ __apu_write void audio_write(
 
     case 0xFF1B:
         chans[i].len.load = val;
+        {
+            gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
+            if (!gb->is_cgb_mode)
+            {
+                // DMG: NRx1 write reloads the live length (0 = 256).
+                chans[i].len.inc = 256u | ((256u - val) << 16);
+            }
+        }
         break;
 
     case 0xFF13:
@@ -1560,6 +1637,13 @@ __apu_write void audio_write(
     case 0xFF1D:
         chans[i].freq &= 0xFF00;
         chans[i].freq |= val;
+        // CH3 freq change while on: the pending fetch keeps the old period.
+        if (i == 2 && s_ch3_cursor_valid && chans[i].enabled)
+        {
+            uint32_t new_period = ch3_step_period(chans + i);
+            s_ch3_last_step += (int64_t)s_ch3_step_period - (int64_t)new_period;
+            s_ch3_step_period = new_period;
+        }
         break;
 
     case 0xFF1A:
@@ -1597,7 +1681,8 @@ __apu_write void audio_write(
             }
         }
 
-        chan_enable(audio, i, val & 0x80);
+        if (!chans[i].powered)
+            chan_enable(audio, i, 0);
         break;
     }
 
@@ -1613,9 +1698,8 @@ __apu_write void audio_write(
         chans[i].len_enabled = val & 0x40 ? 1 : 0;
         bool trigger = val & 0x80;
 
-        // Accurate mode: obscure length clock on enable when the next
-        // DIV-APU step doesn't clock the length counter.
-        if (preferences_sound_mode == 2)
+        // Obscure: enabling length in the first half of the length period
+        // (next DIV-APU step is odd) clocks the counter immediately.
         {
             uint8_t div_apu_next = (audio->div_apu_step + 1) & 7;
             bool next_doesnt_clock_len = (div_apu_next & 1) != 0;
@@ -1633,7 +1717,26 @@ __apu_write void audio_write(
         }
 
         if (trigger)
-            chan_trigger(audio, i);
+            chan_trigger(audio, i, apu_count);
+
+        // CH3 phase: trigger restarts the cursor.
+        if (i == 2)
+        {
+            if (trigger)
+            {
+                ch3_cursor_reanchor(audio, apu_count);
+                s_ch3_cursor_valid = true;
+                // The fetch unit isn't ready at trigger: the first fetch
+                // lands period+5 cycles later (9 at the highest rate).
+                s_ch3_last_step += (s_ch3_step_period > 2) ? 5 : 9 - s_ch3_step_period;
+            }
+            else if (s_ch3_cursor_valid && chans[i].enabled)
+            {
+                uint32_t new_period = ch3_step_period(chans + i);
+                s_ch3_last_step += (int64_t)s_ch3_step_period - (int64_t)new_period;
+                s_ch3_step_period = new_period;
+            }
+        }
     }
     break;
 
@@ -1667,7 +1770,6 @@ void audio_reset(audio_data* audio)
     chans[2].wave.sample = 0;
     chans[0].square.duty_counter = 2;
     chans[0].freq_counter = 0x7F9;
-    chans[0].enabled = 1;
     chans[0].powered = 1;
     chans[3].noise.lfsr_reg = 0x7FFF;
 
@@ -2490,11 +2592,11 @@ __shell static int replay_event_span(
             audio->skip_next_apu_tick = (s_apu_events[i].div_step & APU_EVENT_PHASE_SKIP) != 0;
         }
 
-        // Re-anchor cursor on CH3-affecting writes (NR30/NR33/NR34/NR52).
+        // Re-anchor on NR30/NR52; NR33/NR34 phase is handled inside audio_write.
         if (s_ch3_cursor_valid)
         {
             uint16_t a = s_apu_events[i].addr;
-            if (a == 0xFF1A || a == 0xFF1D || a == 0xFF1E || a == 0xFF26)
+            if (a == 0xFF1A || a == 0xFF26)
                 ch3_cursor_reanchor(audio, s_apu_events[i].apu_count);
         }
     }

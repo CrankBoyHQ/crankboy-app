@@ -2744,6 +2744,37 @@ static inline __attribute__((always_inline)) unsigned pgb_scale_batch_t(gb_s* gb
 }
 
 /**
+ * Fast mode only: run pending DIV-APU crossings up to the access instant
+ * (the batch tail fires late); skipped after a mid-batch DIV rebase.
+ */
+static inline void pgb_apu_catchup(gb_s* gb)
+{
+    if (preferences_sound_mode != 1 || pgb_div_write_offset)
+        return;
+    uint16_t div_threshold = DIV_CYCLES;
+#if PGB_IS_CGB
+    div_threshold >>= gb->cgb_fast_mode_active;
+#endif
+    unsigned t = pgb_scale_batch_t(gb, pgb_write_cycle);
+    unsigned avail = gb->counter.div_count + t;
+    unsigned n = avail / div_threshold;
+    if (n == 0)
+        return;
+    uint8_t old_div = gb->gb_reg.DIV;
+    gb->gb_reg.DIV += n;
+    gb->counter.div_count = avail % div_threshold;
+    pgb_div_write_offset = pgb_write_cycle;
+#if PGB_IS_CGB
+    if (gb->cgb_fast_mode_active)
+        __apu_div_tick_detect(&gb->audio, old_div, n, 0x20u);
+    else
+        __apu_div_tick_detect(&gb->audio, old_div, n, 0x10u);
+#else
+    __apu_div_tick_detect(&gb->audio, old_div, n, 0x10u);
+#endif
+}
+
+/**
  * Scale a batch-T write offset (pgb_scale_batch_t) and clamp against the
  * advance being applied, so a stale or overshooting base can neither
  * miscount nor wrap a tick loop.
@@ -3518,7 +3549,10 @@ __shell uint8_t __gb_read_full(gb_s* gb, const uint_fast16_t addr)
         {
             if (gb->direct.sound)
             {
-                return audio_read(&gb->audio, addr);
+                pgb_apu_catchup(gb);
+                return audio_read(
+                    &gb->audio, addr, gb->counter.apu_count + pgb_scale_batch_t(gb, pgb_write_cycle)
+                );
             }
             else
             { /* clang-format off */
@@ -4189,6 +4223,7 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
         {
             if (gb->direct.sound)
             {
+                pgb_apu_catchup(gb);
                 uint32_t apu_ts = gb->counter.apu_count + pgb_scale_batch_t(gb, pgb_write_cycle);
                 APU_CALL_WR(audio_write, &gb->audio, addr, val, apu_ts);
             }
