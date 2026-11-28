@@ -15,7 +15,7 @@ PREF(save_state_slot, 0)  // (has two corresponding settings)
  *
  * ^: not accessible to user
  */
-PREF(sound_mode, 2)
+PREF(sound_mode, 1)
 PREF(sample_rate, 0)
 PREF(audio_latency, 0)
 PREF(headphone_audio, 1)
