@@ -504,6 +504,7 @@ struct PGB_VERSIONED(gb_s)
         uint8_t oam_latch[OAM_SIZE];
         uint8_t latched_scx;
         uint8_t latched_scy;
+        uint8_t latched_lcdc;
     } display;
 
     /**

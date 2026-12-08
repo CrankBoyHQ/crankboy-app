@@ -930,7 +930,7 @@ static uint16_t $(pgb_tail167_cache)[LCD_HEIGHT] = {0};
 // pocket; called from __gb_step_cpu via the offset-adjusted pointer.
 __draw __attribute__((noinline)) void $(__gb_draw_line)(gb_s* restrict gb)
 {
-    __builtin_prefetch(&gb->gb_reg.LCDC, 0);
+    const uint8_t lcdc_latch = gb->display.latched_lcdc;
     __builtin_prefetch(&gb->gb_reg.WX, 0);
     __builtin_prefetch(&gb->gb_reg.BGP, 0);
     __builtin_prefetch(&gb->gb_reg.WY, 0);
@@ -961,10 +961,10 @@ __draw __attribute__((noinline)) void $(__gb_draw_line)(gb_s* restrict gb)
 
     int wx = LCD_WIDTH;
 
-    if ((gb->gb_reg.LCDC & LCDC_WINDOW_ENABLE) &&
+    if ((lcdc_latch & LCDC_WINDOW_ENABLE) &&
 #if PGB_IS_DMG
         // non-CGB mode: window is also disabled if BG is disabled
-        (gb->gb_reg.LCDC & LCDC_BG_ENABLE) &&
+        (lcdc_latch & LCDC_BG_ENABLE) &&
 #endif
         (gb->direct.wy_latched || gb->gb_reg.LY == gb->gb_reg.WY) &&
         (gb->gb_reg.WX < LCD_WIDTH + 7))
@@ -996,7 +996,7 @@ __draw __attribute__((noinline)) void $(__gb_draw_line)(gb_s* restrict gb)
         }
     }
 
-    const int addr_mode_vram_tiledata_offset = (gb->gb_reg.LCDC & LCDC_TILE_SELECT) ? 0 : 0x800;
+    const int addr_mode_vram_tiledata_offset = (lcdc_latch & LCDC_TILE_SELECT) ? 0 : 0x800;
 
     // clear row
     for (int i = 0; i < LCD_WIDTH / 16; ++i)
@@ -1006,7 +1006,7 @@ __draw __attribute__((noinline)) void $(__gb_draw_line)(gb_s* restrict gb)
 #if PGB_IS_CGB
     if (wx > 0)
 #else
-    if ((gb->gb_reg.LCDC & LCDC_BG_ENABLE) && wx > 0)
+    if ((lcdc_latch & LCDC_BG_ENABLE) && wx > 0)
 #endif
     {
         /* Calculate current background line to draw. Constant because
@@ -1223,7 +1223,7 @@ __draw __attribute__((noinline)) void $(__gb_draw_line)(gb_s* restrict gb)
 #endif
 
     // draw sprites
-    if (gb->gb_reg.LCDC & LCDC_OBJ_ENABLE)
+    if (lcdc_latch & LCDC_OBJ_ENABLE)
     {
         $(__gb_draw_line_sprites)(
             gb, gb->display.oam_latch, line_priority,
@@ -1273,6 +1273,12 @@ __draw static void $(__gb_ppu_mode3_setup)(gb_s* gb)
     uint16_t tail167 = 0;       /* stalls exactly at xpos 167 */
     const bool besu_skip = gb->direct.first_scanline_besu_skip;
     $(pgb_visible_sprite_count) = 0;
+
+    gb->display.latched_lcdc = gb->gb_reg.LCDC;
+    gb->display.bg_map_base =
+        gb->vram + ((gb->display.latched_lcdc & LCDC_BG_MAP) ? VRAM_BMAP_2 : VRAM_BMAP_1);
+    gb->display.window_map_base =
+        gb->vram + ((gb->display.latched_lcdc & LCDC_WINDOW_MAP) ? VRAM_BMAP_2 : VRAM_BMAP_1);
 
     if (gb->direct.frame_skip)
     {

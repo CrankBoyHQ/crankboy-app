@@ -4503,12 +4503,6 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
             bool was_enabled = (old_lcdc & LCDC_ENABLE);
 
             gb->gb_reg.LCDC = val;
-
-            if (val != old_lcdc)
-            {
-                __gb_update_map_pointers(gb);
-            }
-
             bool is_enabled = (gb->gb_reg.LCDC & LCDC_ENABLE);
 
             // CGB: clearing the window enable bit resets the window Y
