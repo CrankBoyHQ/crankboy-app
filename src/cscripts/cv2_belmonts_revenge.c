@@ -3,6 +3,8 @@
 #include "../scenes/game_scene.h"
 #include "../scriptutil.h"
 
+#include <string.h>
+
 #define DESCRIPTION                                                               \
     "- Widescreen display\n"                                                      \
     "- Can press Ⓐ or Ⓑ in most situations where Start/Select would be needed.\n" \
@@ -22,8 +24,8 @@ typedef struct ScriptData
     int score;
     int rest;
     int hp[2];
-    int subweapon;
-    int subweapon_refresh_countdown;
+
+    uint8_t prev_sw_tiles[4];
 
     int level_start_timer;
     unsigned is_in_stage_select;
@@ -315,7 +317,6 @@ static void on_draw(gb_s* gb, ScriptData* data)
         int hearts = ram_peek(0xCC86);
         int rest = ram_peek(0xC8C5);
         int hp[2] = {ram_peek(0xCC89), ram_peek(0xCC90)};
-        int subweapon = ram_peek(0xC8D0);
 
 #define DRAW_BCD(field, digits, x, y)                                         \
     if (field != data->field || refresh)                                      \
@@ -353,35 +354,26 @@ static void on_draw(gb_s* gb, ScriptData* data)
             }
         }
 
-        bool refresh_subweapon = refresh;
-        if (subweapon != data->subweapon)
-        {
-            data->subweapon = subweapon;
-            data->subweapon_refresh_countdown = 12;
-            refresh_subweapon = true;
-        }
-        if (data->subweapon_refresh_countdown > 0)
-        {
-            data->subweapon_refresh_countdown -= data->frames_elapsed;
-            if (data->subweapon_refresh_countdown <= 0)
-            {
-                refresh_subweapon = true;
-            }
-        }
+        uint8_t sw_tiles[4] = {
+            gb->vram_base[0x9E09],
+            gb->vram_base[0x9E0A],
+            gb->vram_base[0x9E29],
+            gb->vram_base[0x9E2A],
+        };
+        bool refresh_subweapon =
+            refresh || memcmp(sw_tiles, data->prev_sw_tiles, sizeof(sw_tiles)) != 0;
 
         if (refresh_subweapon)
         {
+            memcpy(data->prev_sw_tiles, sw_tiles, sizeof(sw_tiles));
+
             int x = screen_x1 + 24;
             int y = 24;
 
-            int sw_t0 = gb->vram_base[0x9E09];
-            int sw_t1 = gb->vram_base[0x9E0A];
-            int sw_t2 = gb->vram_base[0x9E29];
-            int sw_t3 = gb->vram_base[0x9E2A];
-            draw_vram_tile(sw_t0, true, 2, x, y);
-            draw_vram_tile(sw_t1, true, 2, x + 16, y);
-            draw_vram_tile(sw_t2, true, 2, x, y + 16);
-            draw_vram_tile(sw_t3, true, 2, x + 16, y + 16);
+            draw_vram_tile(sw_tiles[0], true, 2, x, y);
+            draw_vram_tile(sw_tiles[1], true, 2, x + 16, y);
+            draw_vram_tile(sw_tiles[2], true, 2, x, y + 16);
+            draw_vram_tile(sw_tiles[3], true, 2, x + 16, y + 16);
 
             playdate->graphics->markUpdatedRows(y, y + 31);
         }

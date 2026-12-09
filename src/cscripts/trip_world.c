@@ -2,6 +2,8 @@
 #include "../scenes/game_scene.h"
 #include "../scriptutil.h"
 
+#include <string.h>
+
 #define DESCRIPTION                                                               \
     "- Moves HUD to sidebar\n"                                                    \
     "- Can press Ⓐ or Ⓑ in most situations where Start/Select would be needed.\n" \
@@ -14,7 +16,9 @@ typedef struct ScriptData
 {
     bool prev_show_sidebar;
 
-    int prev_lives, prev_hp, prev_score;
+    uint8_t prev_lives_tiles[4];
+    uint8_t prev_hp_tiles[4];
+    int prev_score;
 
     uint16_t glyphs12[0x60][12];
 } ScriptData;
@@ -96,12 +100,17 @@ static void on_draw(gb_s* gb, ScriptData* data)
         return;
     }
 
-    // Only read RAM values if sidebar was already showing (to detect changes)
-    // or if we need a full refresh
     bool full_refresh = !data->prev_show_sidebar || gbScreenRequiresFullRefresh;
 
-    int lives = 0, hp = 0, score = 0;
-    bool refresh_lives = false, refresh_hp = false, refresh_score = false;
+    uint8_t lives_tiles[4], hp_tiles[4];
+    for (int i = 0; i < 4; ++i)
+    {
+        lives_tiles[i] = ram_peek(0x9C0E + i);
+        hp_tiles[i] = ram_peek(0x9C06 + i);
+    }
+    int score = script_ram_bcd(0x9C26, 6, 0x50);
+
+    bool refresh_lives, refresh_hp, refresh_score;
 
     if (full_refresh)
     {
@@ -111,13 +120,8 @@ static void on_draw(gb_s* gb, ScriptData* data)
     }
     else
     {
-        // Only read values to check if they changed
-        lives = ram_peek(0xC0E1);
-        hp = ram_peek(0xFFA0);
-        score = script_ram_bcd(0x9C26, 6, 0x50);
-
-        refresh_lives = lives != data->prev_lives;
-        refresh_hp = hp != data->prev_hp;
+        refresh_lives = memcmp(lives_tiles, data->prev_lives_tiles, sizeof(lives_tiles)) != 0;
+        refresh_hp = memcmp(hp_tiles, data->prev_hp_tiles, sizeof(hp_tiles)) != 0;
         refresh_score = score != data->prev_score;
 
         // Early exit if nothing changed
@@ -132,11 +136,6 @@ static void on_draw(gb_s* gb, ScriptData* data)
 
     if (full_refresh)
     {
-        // Need to read values for initial draw
-        lives = ram_peek(0xC0E1);
-        hp = ram_peek(0xFFA0);
-        score = script_ram_bcd(0x9C26, 6, 0x50);
-
         playdate->graphics->fillRect(320, 0, 80, 240, kColorWhite);
         playdate->graphics->fillRect(320, 0, 1, 240, kColorBlack);
         playdate->graphics->fillRect(321, 0, 2, 240, (uintptr_t)&lcdp_50);
@@ -166,8 +165,7 @@ static void on_draw(gb_s* gb, ScriptData* data)
     {
         for (int i = 0; i < 4; ++i)
         {
-            int t = ram_peek(0x9C0E + i);
-            draw_vram_tile(t, true, 2, 320 + 16 * i + 8, 4);
+            draw_vram_tile(lives_tiles[i], true, 2, 320 + 16 * i + 8, 4);
         }
         playdate->graphics->markUpdatedRows(0, 32);
     }
@@ -176,14 +174,13 @@ static void on_draw(gb_s* gb, ScriptData* data)
     {
         for (int i = 0; i < 4; ++i)
         {
-            int t = ram_peek(0x9C06 + i);
-            draw_vram_tile(t, true, 2, 320 + 16 * i + 8, 50 + 12 + 4);
+            draw_vram_tile(hp_tiles[i], true, 2, 320 + 16 * i + 8, 50 + 12 + 4);
         }
         playdate->graphics->markUpdatedRows(50 + 12, 50 + 12 + 32);
     }
 
-    data->prev_lives = lives;
-    data->prev_hp = hp;
+    memcpy(data->prev_lives_tiles, lives_tiles, sizeof(lives_tiles));
+    memcpy(data->prev_hp_tiles, hp_tiles, sizeof(hp_tiles));
     data->prev_score = score;
     data->prev_show_sidebar = show_sidebar;
 }
