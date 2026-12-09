@@ -15,9 +15,20 @@ typedef struct RecommendedJsonEntry
     struct RecommendedJsonEntry* next;
 } RecommendedJsonEntry;
 
+// Filenames from listfiles, loaded lazily on first lookup. Entries are
+// blanked once parsed so each file is only read once per session.
+typedef struct RecommendedJsonNameList
+{
+    char** names;
+    size_t count;
+    size_t capacity;
+    bool loaded;
+} RecommendedJsonNameList;
+
 static RecommendedJsonEntry* data_registry = NULL;
 static RecommendedJsonEntry* bundle_registry = NULL;
-static bool initialized = false;
+static RecommendedJsonNameList data_names = {.loaded = false};
+static RecommendedJsonNameList bundle_names = {.loaded = false};
 
 static preferences_bitfield_t pref_bit_from_name(const char* name)
 {
@@ -195,40 +206,38 @@ static void parse_one_json(const char* path_arg, FileOptions fopts, RecommendedJ
     *registry = entry;
 }
 
-static void collect_data_json_callback(const char* filename, void* ud)
+// Length of the filename minus its .json / .json.gz extension, or 0 if the
+// filename is not a settings json.
+static size_t json_base_len(const char* filename)
 {
-    (void)ud;
-
     size_t len = strlen(filename);
-    if (len < 6 || strcasecmp(filename + len - 5, ".json"))
-        return;
-
-    const char* rec_path = cb_gb_directory_path(CB_customSettingsPath);
-    char* full_path;
-    playdate->system->formatString(&full_path, "%s/%s", rec_path, filename);
-
-    parse_one_json(full_path, kFileReadData, &data_registry);
-
-    cb_free(full_path);
+    if (len > 8 && !strcasecmp(filename + len - 8, ".json.gz"))
+        return len - 8;
+    if (len > 5 && !strcasecmp(filename + len - 5, ".json"))
+        return len - 5;
+    return 0;
 }
 
-static void collect_bundle_json_callback(const char* filename, void* ud)
+static void collect_names_callback(const char* filename, void* ud)
 {
-    (void)ud;
-
-    size_t len = strlen(filename);
-
-    bool is_json = (len > 5 && !strcasecmp(filename + len - 5, ".json"));
-    bool is_json_gz = (len > 8 && !strcasecmp(filename + len - 8, ".json.gz"));
-    if (!is_json && !is_json_gz)
+    RecommendedJsonNameList* list = ud;
+    if (!json_base_len(filename))
         return;
 
-    char* full_path;
-    playdate->system->formatString(&full_path, "csettings/%s", filename);
+    if (list->count >= list->capacity)
+    {
+        list->capacity = list->capacity ? list->capacity * 2 : 16;
+        list->names = cb_realloc(list->names, sizeof(char*) * list->capacity);
+    }
+    list->names[list->count++] = cb_strdup(filename);
+}
 
-    parse_one_json(full_path, kFileRead, &bundle_registry);
-
-    cb_free(full_path);
+static void load_names(RecommendedJsonNameList* list, const char* dir)
+{
+    if (list->loaded)
+        return;
+    list->loaded = true;
+    playdate->file->listfiles(dir, collect_names_callback, list, 0);
 }
 
 static const struct ScriptRecommendedSettings* search_registry(
@@ -255,34 +264,89 @@ static const struct ScriptRecommendedSettings* search_registry(
     return NULL;
 }
 
-void recommended_json_init(void)
+// Parse the first json in `list` whose filename matches rom_name (exactly, or
+// with '@' single-char wildcards when allow_wildcard). Null on no match.
+static const struct ScriptRecommendedSettings* try_load_matching_names(
+    RecommendedJsonNameList* list, const char* dir, FileOptions fopts,
+    RecommendedJsonEntry** registry, const char* rom_name, bool allow_wildcard
+)
 {
-    // Low priority: shipped settings from bundle
-    playdate->file->listfiles("csettings", collect_bundle_json_callback, NULL, 0);
+    load_names(list, dir);
 
-    // High priority: user-added settings from data dir
-    const char* rec_path = cb_gb_directory_path(CB_customSettingsPath);
-    playdate->file->listfiles(rec_path, collect_data_json_callback, NULL, 0);
+    size_t rom_len = strlen(rom_name);
+
+    for (size_t i = 0; i < list->count; ++i)
+    {
+        const char* name = list->names[i];
+        if (!name)
+            continue;  // already parsed this session
+
+        size_t blen = json_base_len(name);
+        if (!blen || blen >= 256)
+            continue;
+
+        char pattern[256];
+        memcpy(pattern, name, blen);
+        pattern[blen] = '\0';
+
+        bool exact = !strcmp(pattern, rom_name);
+        bool wc = allow_wildcard && !exact && blen == rom_len && wildcard_match(pattern, rom_name);
+        if (!exact && !wc)
+            continue;
+
+        char* full = aprintf("%s/%s", dir, name);
+        parse_one_json(full, fopts, registry);
+        cb_free(full);
+
+        cb_free(list->names[i]);
+        list->names[i] = NULL;
+
+        const struct ScriptRecommendedSettings* rec = search_registry(*registry, rom_name);
+        if (rec)
+            return rec;
+    }
+
+    return NULL;
 }
 
 const struct ScriptRecommendedSettings* recommended_json_lookup(const char* rom_name)
 {
-    if (!initialized)
-    {
-        recommended_json_init();
-        initialized = true;
-    }
-
     if (!rom_name || !rom_name[0])
         return NULL;
 
-    // Highest priority: user data dir
+    // Files parsed earlier this session
     const struct ScriptRecommendedSettings* rec = search_registry(data_registry, rom_name);
     if (rec)
         return rec;
+    rec = search_registry(bundle_registry, rom_name);
+    if (rec)
+        return rec;
+
+    // Highest priority: user data dir
+    char* data_dir = cb_strdup(cb_gb_directory_path(CB_customSettingsPath));
+    if (data_dir)
+    {
+        rec = try_load_matching_names(
+            &data_names, data_dir, kFileReadData, &data_registry, rom_name, false
+        );
+        if (!rec)
+            rec = try_load_matching_names(
+                &data_names, data_dir, kFileReadData, &data_registry, rom_name, true
+            );
+        cb_free(data_dir);
+        if (rec)
+            return rec;
+    }
 
     // Lower priority: shipped bundle
-    return search_registry(bundle_registry, rom_name);
+    rec = try_load_matching_names(
+        &bundle_names, "csettings", kFileRead, &bundle_registry, rom_name, false
+    );
+    if (!rec)
+        rec = try_load_matching_names(
+            &bundle_names, "csettings", kFileRead, &bundle_registry, rom_name, true
+        );
+    return rec;
 }
 
 static void free_registry(RecommendedJsonEntry* registry)
@@ -298,11 +362,23 @@ static void free_registry(RecommendedJsonEntry* registry)
     }
 }
 
+static void free_name_list(RecommendedJsonNameList* list)
+{
+    for (size_t i = 0; i < list->count; ++i)
+        cb_free(list->names[i]);
+    cb_free(list->names);
+    list->names = NULL;
+    list->count = 0;
+    list->capacity = 0;
+    list->loaded = false;
+}
+
 void recommended_json_quit(void)
 {
     free_registry(data_registry);
     data_registry = NULL;
     free_registry(bundle_registry);
     bundle_registry = NULL;
-    initialized = false;
+    free_name_list(&data_names);
+    free_name_list(&bundle_names);
 }
