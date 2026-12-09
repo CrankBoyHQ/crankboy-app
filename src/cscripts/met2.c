@@ -2203,8 +2203,7 @@ static void on_draw(gb_s* gb, ScriptData* data)
                 // bottom window
                 playdate->graphics->fillRect(0, LCD_ROWS - 16, LCD_COLUMNS - 80, 16, kColorBlack);
 
-                // message
-                const char* msg = data->prev_msg;
+                const char* msg = NULL;
                 if (saveContact)
                 {
                     if (saveMessageCooldownTimer)
