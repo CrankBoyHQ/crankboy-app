@@ -2858,15 +2858,12 @@ __shell static void pgb_halt_span_walker(gb_s* gb, uint32_t* ppu_rem, bool hle_w
             case LCD_SEARCH_OAM:  // OAM -> mode 3: no IF edge can fire
                 wake = false;
                 mode = LCD_TRANSFER;
-                /* The m0 STAT edge/event fires at the mode-0-entry mark,
-                 * less stalls at xpos >= 166 (they land past the event's
-                 * reference point). Hardware puts the edge at the entry. */
-                next_len = gb->display.current_mode3_cycles - pgb_tail_stalls(gb, gb->gb_reg.LY);
+                next_len = gb->display.current_mode3_cycles;
                 break;
             case LCD_TRANSFER:  // HBlank entry: mode-0 STAT edge
                 wake = ie_stat && (stat & STAT_MODE_0_INTR);
                 mode = LCD_HBLANK;
-                next_len = gb->display.current_mode0_cycles + pgb_tail_stalls(gb, gb->gb_reg.LY);
+                next_len = gb->display.current_mode0_cycles;
                 break;
             case LCD_HBLANK:
                 if (ly + 1 == LCD_HEIGHT)
