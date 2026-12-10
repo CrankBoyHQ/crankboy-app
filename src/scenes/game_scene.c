@@ -3046,11 +3046,45 @@ __section__(".text.tick") __space static void CB_GameScene_update(void* object, 
                     context->line_has_changed[i] = 0xFFFF;
             }
 
-            update_fb_dirty_lines(
-                playdate->graphics->getFrame(), current_lcd, context->line_has_changed,
-                playdate->graphics->markUpdatedRows, scy, stable_scaling_enabled, dither_lut0,
-                dither_lut1
-            );
+            // LCD panel power model: first off wins; on withholds
+            // presentation for a per-cadence hold so the first-white
+            // strobe never reaches the panel. Ends with a full refresh.
+            static const uint8_t panel_hold_ticks[3] = {5, 7, 10};
+            bool present = true;
+            {
+                static bool panel_off;
+                static bool prev_lcd_on = true;
+                static int state_ticks;
+                const bool lcd_on = (context->gb->gb_reg.LCDC & LCDC_ENABLE) != 0;
+
+                if (!lcd_on && prev_lcd_on)
+                {
+                    panel_off = true;
+                    state_ticks = 0;
+                }
+                if (panel_off)
+                {
+                    if (lcd_on && ++state_ticks >= panel_hold_ticks[eff_fr])
+                    {
+                        panel_off = false;
+                        for (int i = 0; i < LCD_HEIGHT / 16; i++)
+                            context->line_has_changed[i] = 0xFFFF;
+                    }
+                    else
+                    {
+                        // Withhold: the panel keeps the off-shade dip.
+                        present = false;
+                    }
+                }
+                prev_lcd_on = lcd_on;
+            }
+
+            if (present)
+                update_fb_dirty_lines(
+                    playdate->graphics->getFrame(), current_lcd, context->line_has_changed,
+                    playdate->graphics->markUpdatedRows, scy, stable_scaling_enabled, dither_lut0,
+                    dither_lut1
+                );
 
             if (preferences_rewind_enabled && !context->gb->is_cgb_mode &&
                 gameScene->rewind.states && !gameScene->rewind.active &&
