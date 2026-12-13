@@ -3197,18 +3197,26 @@ static void CB_SettingsScene_update_viewport_preview(CB_SettingsScene* settingsS
     else
         playdate->graphics->fillRect(0, 0, LCD_COLUMNS, LCD_ROWS, kColorBlack);
 
+    // OSD lives in the left black sidebar, each line centered
     playdate->graphics->setFont(CB_App->labelFont);
-    char osd[64];
-    snprintf(
-        osd, sizeof(osd), "%s: %d   Ⓑ %s", T(setopt_line_offset), (int)preferences_picture_offset,
-        T(pdmenu_back)
-    );
-    int osd_w =
-        playdate->graphics->getTextWidth(CB_App->labelFont, osd, strlen(osd), kUTF8Encoding, 0);
     int osd_h = playdate->graphics->getFontHeight(CB_App->labelFont);
-    playdate->graphics->fillRect(0, 0, osd_w + 12, osd_h + 6, kColorBlack);
+    playdate->graphics->fillRect(0, 0, CB_LCD_X, osd_h * 2 + 6, kColorBlack);
+
+    char val[8];
+    snprintf(val, sizeof(val), "%d", (int)preferences_picture_offset);
+
+    const char* osd_label = T(game_offset_osd);
+    int label_w = playdate->graphics->getTextWidth(
+        CB_App->labelFont, osd_label, strlen(osd_label), kUTF8Encoding, 0
+    );
+    int val_w =
+        playdate->graphics->getTextWidth(CB_App->labelFont, val, strlen(val), kUTF8Encoding, 0);
+
     playdate->graphics->setDrawMode(kDrawModeFillWhite);
-    playdate->graphics->drawText(osd, strlen(osd), kUTF8Encoding, 6, 2);
+    int label_x = (CB_LCD_X - label_w) / 2;
+    int val_x = (CB_LCD_X - val_w) / 2;
+    playdate->graphics->drawText(osd_label, strlen(osd_label), kUTF8Encoding, label_x, 2);
+    playdate->graphics->drawText(val, strlen(val), kUTF8Encoding, val_x, osd_h + 3);
     playdate->graphics->setDrawMode(kDrawModeCopy);
 
     playdate->graphics->markUpdatedRows(0, LCD_ROWS - 1);

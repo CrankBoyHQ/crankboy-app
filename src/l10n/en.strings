@@ -164,6 +164,7 @@
 "setdsc_line_offset" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\n0 keeps the top, 24 keeps the bottom.\n\nPreview available in game.";
 "setdsc_line_offset_game" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\n0 keeps the top, 24 keeps the bottom.\n\nPress Ⓐ to preview.";
 "setdsc_line_offset_inactive" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\nOnly used when First Scaling Line is Off.";
+"game_offset_osd" = "Offset";
 "setdsc_stabilization" = "Stabilizes scaling artifacts by making them scroll with the camera.\n\nThis prevents textures from shimmering, but may reduce performance slightly in scroll-heavy games.\n\nWorks best with Dither set to \"Staggered\".";
 "setdsc_crank" = "Start/Select mode.\n\nTurn the crank back to press Select.\n\nTurn forward to press Start.\n\nSee 'Down' for crank-down action.";
 "setdsc_crank_turbo_ab" = "Turbo Ⓐ/Ⓑ mode.\n\nCW = turbo-press Ⓐ.\nCCW = turbo-press Ⓑ.";
