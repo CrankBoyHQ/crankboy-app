@@ -349,8 +349,8 @@ LCDColor get_palette_color(int c);
 
 // returns the number of playdate pixels associated with a
 // given scaling ratio. If input is 3 (default), output is 240.
-// first_squished only matters if scaling does not divide 240;
-// it is the same meaning as preferences_dither_line.
+// first_squished = squished line position counted from the group top, 0-based
+// (pass preferences_dither_line - 1).
 unsigned get_game_picture_height(int scaling, int first_squished);
 
 // as above, but for a specific scanline

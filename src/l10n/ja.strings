@@ -209,6 +209,7 @@
 "setopt_dither" = "ディザパターン";
 "setopt_dock" = "収納";
 "setopt_first_scaling_line" = "最初のｽｹｰﾘﾝｸﾞﾗｲﾝ";
+"setopt_line_offset" = "ﾗｲﾝｵﾌｾｯﾄ";
 "setopt_frame_blending" = "ﾌﾚｰﾑﾌﾞﾚﾝﾃﾞｨﾝｸﾞ";
 "setopt_framerate" = "フレームレート";
 "setopt_game_scripts" = "ゲームスクリプト";

@@ -51,6 +51,10 @@ extern const uint16_t CB_dither_lut_c1[];
 
 static void update_thumbnail(CB_SettingsScene* settingsScene);
 
+static void viewport_preview_press(struct OptionsMenuEntry* entry, CB_SettingsScene* settingsScene);
+static void CB_SettingsScene_update_viewport_preview(CB_SettingsScene* settingsScene, float dt);
+static int CB_SettingsScene_scroll_repeat(CB_SettingsScene* settingsScene, int direction, float dt);
+
 static const char* get_settings_game_name(CB_SettingsScene* settingsScene);
 
 static char* itcm_base_desc = NULL;
@@ -449,6 +453,7 @@ CB_SettingsScene* CB_SettingsScene_new(
     settingsScene->shouldDismiss = false;
     settingsScene->shouldReturnToLibrary = false;
     settingsScene->needsRebuild = false;
+    settingsScene->viewport_preview = false;
 
     // Initialize continuous scrolling variables
     settingsScene->scroll_direction = 0;
@@ -993,6 +998,10 @@ const char** save_slot_labels;
 const char** dither_pattern_labels;
 const char** overclock_labels;
 const char** dither_line_labels;
+static const char* const picture_offset_labels[26] = {"0",  "1",  "2",  "3",  "4",  "5",  "6",
+                                                      "7",  "8",  "9",  "10", "11", "12", "13",
+                                                      "14", "15", "16", "17", "18", "19", "20",
+                                                      "21", "22", "23", "24", NULL};
 const char** settings_scope_labels;
 const char** cgb_prompt_labels;
 const char** display_name_mode_labels;
@@ -1209,11 +1218,12 @@ static void CB_init_settings_labels(void)
     overclock_labels[2] = T(setval_x4);
     overclock_labels[3] = NULL;
 
-    dither_line_labels = cb_malloc(4 * sizeof(const char*));
-    dither_line_labels[0] = T(setval_1);
-    dither_line_labels[1] = T(setval_2);
-    dither_line_labels[2] = T(setval_3);
-    dither_line_labels[3] = NULL;
+    dither_line_labels = cb_malloc(5 * sizeof(const char*));
+    dither_line_labels[0] = T(setval_off);
+    dither_line_labels[1] = T(setval_1);
+    dither_line_labels[2] = T(setval_2);
+    dither_line_labels[3] = T(setval_3);
+    dither_line_labels[4] = NULL;
 
     settings_scope_labels = cb_malloc(3 * sizeof(const char*));
     settings_scope_labels[0] = T(setval_global);
@@ -2322,8 +2332,26 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
         .values = dither_line_labels,
         .description = T(setdsc_first_scaling_line),
         .pref_var = &preferences_dither_line,
-        .max_value = 3,
+        .max_value = 4,
+        .rebuild_when_changed = 1,  // Line Offset locks/unlocks with Off
         .on_press = NULL
+    };
+
+    // Ⓐ opens the fullscreen preview; Left/right still cycle the value
+    const bool preview_available =
+        scene->gameScene && scene->gameScene->state == CB_GameSceneStateLoaded;
+
+    section[++i] = (OptionsMenuEntry){
+        .name = T(setopt_line_offset),
+        .values = picture_offset_labels,
+        .description =
+            (preferences_dither_line != 0)
+                ? T(setdsc_line_offset_inactive)
+                : (preview_available ? T(setdsc_line_offset_game) : T(setdsc_line_offset)),
+        .pref_var = &preferences_picture_offset,
+        .max_value = 25,
+        .locked = (preferences_dither_line != 0),
+        .on_press = viewport_preview_press
     };
 
     section[++i] = (OptionsMenuEntry){
@@ -3045,6 +3073,158 @@ static void CB_SettingsScene_rebuildEntries(CB_SettingsScene* settingsScene)
     update_state_descriptions(settingsScene);
 }
 
+// held-direction scroll repeat shared by the menu and the offset preview:
+// short delay, then accelerating repeat. direction: -1 up, +1 down, 0 none.
+static int CB_SettingsScene_scroll_repeat(CB_SettingsScene* settingsScene, int direction, float dt)
+{
+    int old_direction = settingsScene->scroll_direction;
+    settingsScene->scroll_direction = direction;
+
+    if (direction == 0 || direction != old_direction)
+    {
+        settingsScene->repeatIncrementTime = 0;
+        settingsScene->repeatLevel = 0;
+        settingsScene->repeatTime = 0;
+        return 0;
+    }
+
+    const float repeatInterval1 = 0.15f;
+    const float repeatInterval2 = 2.0f;
+
+    settingsScene->repeatIncrementTime += dt;
+
+    float repeatInterval = (settingsScene->repeatLevel > 0) ? repeatInterval2 : repeatInterval1;
+
+    if (settingsScene->repeatIncrementTime >= repeatInterval)
+    {
+        settingsScene->repeatLevel = CB_MIN(3, settingsScene->repeatLevel + 1);
+        settingsScene->repeatIncrementTime =
+            fmodf(settingsScene->repeatIncrementTime, repeatInterval);
+    }
+
+    int steps = 0;
+    if (settingsScene->repeatLevel > 0)
+    {
+        settingsScene->repeatTime += dt;
+
+        float repeatRate = 0.16f;
+        if (settingsScene->repeatLevel == 2)
+        {
+            repeatRate = 0.1f;
+        }
+        else if (settingsScene->repeatLevel == 3)
+        {
+            repeatRate = 0.05f;
+        }
+
+        while (settingsScene->repeatTime >= repeatRate)
+        {
+            settingsScene->repeatTime -= repeatRate;
+            steps += settingsScene->scroll_direction;
+        }
+    }
+    return steps;
+}
+
+// needs a running game to preview; value itself cycles via left/right
+static void viewport_preview_press(struct OptionsMenuEntry* entry, CB_SettingsScene* settingsScene)
+{
+    if (settingsScene->gameScene && settingsScene->gameScene->state == CB_GameSceneStateLoaded)
+    {
+        settingsScene->viewport_preview = true;
+        settingsScene->crankAccumulator = 0.0f;
+    }
+    else
+    {
+        cb_play_ui_sound(CB_UISound_Denial);
+    }
+}
+
+// crank/dpad slide the offset, Ⓐ/Ⓑ back
+static void CB_SettingsScene_update_viewport_preview(CB_SettingsScene* settingsScene, float dt)
+{
+    CB_GameScene* gameScene = settingsScene->gameScene;
+    PDButtons pushed = CB_App->buttons_pressed;
+
+    bool exit = (pushed & (kButtonA | kButtonB)) != 0;
+
+    if (!exit)
+    {
+        settingsScene->crankAccumulator += playdate->system->getCrankChange();
+        const float crank_threshold = 15.0f;  // one full rotation approx. the 0..24 range
+        int steps = 0;
+        while (settingsScene->crankAccumulator >= crank_threshold)
+        {
+            steps++;
+            settingsScene->crankAccumulator -= crank_threshold;
+        }
+        while (settingsScene->crankAccumulator <= -crank_threshold)
+        {
+            steps--;
+            settingsScene->crankAccumulator += crank_threshold;
+        }
+
+        if (pushed & kButtonDown)
+        {
+            steps++;
+        }
+        if (pushed & kButtonUp)
+        {
+            steps--;
+        }
+
+        int direction = 0;
+        PDButtons held = CB_App->buttons_down;
+        if (held & kButtonUp)
+        {
+            direction = -1;
+        }
+        else if (held & kButtonDown)
+        {
+            direction = 1;
+        }
+        steps += CB_SettingsScene_scroll_repeat(settingsScene, direction, dt);
+
+        if (steps)
+        {
+            int v = preferences_picture_offset + steps;
+            preferences_picture_offset = (preference_t)CB_MIN(CB_MAX(v, 0), 24);
+        }
+    }
+
+    if (gameScene && gameScene->state == CB_GameSceneStateLoaded)
+        CB_GameScene_render_offset_preview(gameScene, preferences_picture_offset);
+    else
+        playdate->graphics->fillRect(0, 0, LCD_COLUMNS, LCD_ROWS, kColorBlack);
+
+    playdate->graphics->setFont(CB_App->labelFont);
+    char osd[64];
+    snprintf(
+        osd, sizeof(osd), "%s: %d   Ⓑ %s", T(setopt_line_offset), (int)preferences_picture_offset,
+        T(pdmenu_back)
+    );
+    int osd_w =
+        playdate->graphics->getTextWidth(CB_App->labelFont, osd, strlen(osd), kUTF8Encoding, 0);
+    int osd_h = playdate->graphics->getFontHeight(CB_App->labelFont);
+    playdate->graphics->fillRect(0, 0, osd_w + 12, osd_h + 6, kColorBlack);
+    playdate->graphics->setDrawMode(kDrawModeFillWhite);
+    playdate->graphics->drawText(osd, strlen(osd), kUTF8Encoding, 6, 2);
+    playdate->graphics->setDrawMode(kDrawModeCopy);
+
+    playdate->graphics->markUpdatedRows(0, LCD_ROWS - 1);
+
+    if (exit)
+    {
+        settingsScene->viewport_preview = false;
+        settingsScene->crankAccumulator = 0.0f;
+        settingsScene->scroll_direction = 0;
+        settingsScene->repeatLevel = 0;
+        settingsScene->repeatIncrementTime = 0.0f;
+        settingsScene->repeatTime = 0.0f;
+        settingsScene->scene->forceFullRefresh = true;
+    }
+}
+
 static void CB_SettingsScene_update(void* object, uint32_t u32enc_dt)
 {
     if (CB_App->pendingScene)
@@ -3105,6 +3285,12 @@ static void CB_SettingsScene_update(void* object, uint32_t u32enc_dt)
 
     CB_Scene_update(settingsScene->scene, dt);
 
+    if (settingsScene->viewport_preview)
+    {
+        CB_SettingsScene_update_viewport_preview(settingsScene, dt);
+        return;
+    }
+
     // Consolidate all inputs into a single 'steps' variable
     int steps = 0;
 
@@ -3139,62 +3325,48 @@ static void CB_SettingsScene_update(void* object, uint32_t u32enc_dt)
         steps--;
     }
 
+    // Emptied sections (e.g., all entries bundle-hidden) have no valid cursor
+    // entry; fall back to a zeroed dummy so entry-driven input handling no-ops.
+    static OptionsMenuEntry dummy_entry;
+    OptionsMenuEntry* cursor_entry =
+        (menuItemCount > 0) ? &settingsScene->entries[settingsScene->cursorIndex] : &dummy_entry;
+
     // --- Continuous Scrolling Logic ---
-    int old_direction = settingsScene->scroll_direction;
+    // On an unlocked value entry, held left/right repeats the value change;
+    // otherwise held up/down repeats cursor movement.
+    bool value_repeat = false;
     int current_direction = 0;
 
-    if (pressed & kButtonUp)
+    if (cursor_entry->pref_var && cursor_entry->max_value > 0 && !cursor_entry->locked)
     {
-        current_direction = -1;
-    }
-    else if (pressed & kButtonDown)
-    {
-        current_direction = 1;
-    }
-    settingsScene->scroll_direction = current_direction;
-
-    if (settingsScene->scroll_direction == 0 || settingsScene->scroll_direction != old_direction)
-    {
-        settingsScene->repeatIncrementTime = 0;
-        settingsScene->repeatLevel = 0;
-        settingsScene->repeatTime = 0;
-    }
-    else
-    {
-        const float repeatInterval1 = 0.15f;
-        const float repeatInterval2 = 2.0f;
-
-        settingsScene->repeatIncrementTime += dt;
-
-        float repeatInterval = (settingsScene->repeatLevel > 0) ? repeatInterval2 : repeatInterval1;
-
-        if (settingsScene->repeatIncrementTime >= repeatInterval)
+        if (pressed & kButtonRight)
         {
-            settingsScene->repeatLevel = CB_MIN(3, settingsScene->repeatLevel + 1);
-            settingsScene->repeatIncrementTime =
-                fmodf(settingsScene->repeatIncrementTime, repeatInterval);
+            current_direction = 1;
+            value_repeat = true;
         }
-
-        if (settingsScene->repeatLevel > 0)
+        else if (pressed & kButtonLeft)
         {
-            settingsScene->repeatTime += dt;
-
-            float repeatRate = 0.16f;
-            if (settingsScene->repeatLevel == 2)
-            {
-                repeatRate = 0.1f;
-            }
-            else if (settingsScene->repeatLevel == 3)
-            {
-                repeatRate = 0.05f;
-            }
-
-            while (settingsScene->repeatTime >= repeatRate)
-            {
-                settingsScene->repeatTime -= repeatRate;
-                steps += settingsScene->scroll_direction;
-            }
+            current_direction = -1;
+            value_repeat = true;
         }
+    }
+    if (current_direction == 0)
+    {
+        if (pressed & kButtonUp)
+        {
+            current_direction = -1;
+        }
+        else if (pressed & kButtonDown)
+        {
+            current_direction = 1;
+        }
+    }
+
+    int repeat_steps = CB_SettingsScene_scroll_repeat(settingsScene, current_direction, dt);
+    int value_repeat_steps = value_repeat ? repeat_steps : 0;
+    if (!value_repeat)
+    {
+        steps += repeat_steps;
     }
     // --- End Continuous Scrolling ---
 
@@ -3266,12 +3438,6 @@ static void CB_SettingsScene_update(void* object, uint32_t u32enc_dt)
         settingsScene->topVisibleIndex = MAX(0, settingsScene->topVisibleIndex);
     }
 
-    // Emptied sections (e.g., all entries bundle-hidden) have no valid cursor
-    // entry; fall back to a zeroed dummy so entry-driven input handling no-ops.
-    static OptionsMenuEntry dummy_entry;
-    OptionsMenuEntry* cursor_entry =
-        (menuItemCount > 0) ? &settingsScene->entries[settingsScene->cursorIndex] : &dummy_entry;
-
     bool a_pressed = (pushed & kButtonA);
     if (cursor_entry->on_hold && !cursor_entry->locked)
     {
@@ -3337,54 +3503,66 @@ static void CB_SettingsScene_update(void* object, uint32_t u32enc_dt)
         if (direction == 0)
             direction = a_pressed;
 
+        direction += value_repeat_steps;
+
         if (direction != 0)
         {
-            // increment/decrement the setting
-            const int old_value = *cursor_entry->pref_var;
+            const int cycle = (direction > 0) ? 1 : -1;
+            const int num_changes = abs(direction);
+            preference_t* pref = cursor_entry->pref_var;
+            const int max_value = cursor_entry->max_value;
+            const uint64_t disabled_entries = cursor_entry->disabled_entries;
+            bool changed = false;
 
-            for (int i = 0; i < cursor_entry->max_value; ++i)
+            for (int c = 0; c < num_changes; ++c)
             {
-                *cursor_entry->pref_var =
-                    (*cursor_entry->pref_var + direction + cursor_entry->max_value) %
-                    cursor_entry->max_value;
+                const int old_value = *pref;
 
-                // can't land on a disabled entry
-                if (((cursor_entry->disabled_entries >> *cursor_entry->pref_var) & 1) == 0)
+                for (int i = 0; i < max_value; ++i)
                 {
-                    break;
+                    *pref = (*pref + cycle + max_value) % max_value;
+
+                    // can't land on a disabled entry
+                    if (((disabled_entries >> *pref) & 1) == 0)
+                    {
+                        break;
+                    }
+                }
+
+                if (old_value != *pref)
+                {
+                    changed = true;
+                    settingsScene->rec_dirty = true;
+
+                    if (cursor_entry->on_change)
+                    {
+                        cursor_entry->on_change(cursor_entry, settingsScene, old_value);
+                    }
+
+                    // setting value has changed
+                    if (cursor_entry->rebuild_when_changed)
+                    {
+                        CB_SettingsScene_rebuildEntries(settingsScene);
+                        menuItemCount = settingsScene->totalMenuItemCount;
+                        cursor_entry = (settingsScene->totalMenuItemCount > 0)
+                                           ? &settingsScene->entries[settingsScene->cursorIndex]
+                                           : &dummy_entry;
+                    }
                 }
             }
 
             cb_play_ui_sound(CB_UISound_Confirm);
 
-            if (old_value != *cursor_entry->pref_var)
-            {
-                settingsScene->rec_dirty = true;
-
-                if (cursor_entry->on_change)
-                {
-                    cursor_entry->on_change(cursor_entry, settingsScene, old_value);
-                }
-
-                // setting value has changed
-                if (cursor_entry->rebuild_when_changed)
-                {
-                    CB_SettingsScene_rebuildEntries(settingsScene);
-                    menuItemCount = settingsScene->totalMenuItemCount;
-                    cursor_entry = (settingsScene->totalMenuItemCount > 0)
-                                       ? &settingsScene->entries[settingsScene->cursorIndex]
-                                       : &dummy_entry;
-                }
-
-                if (cursor_entry->thumbnail)
-                    update_thumbnail(settingsScene);
-            }
+            if (changed && cursor_entry->thumbnail)
+                update_thumbnail(settingsScene);
         }
     }
     else if (cursor_entry->emucore_pref && cursor_entry->max_value > 0 && !cursor_entry->locked)
     {
         if (direction == 0)
             direction = a_pressed;
+
+        direction += value_repeat_steps;
 
         if (direction != 0)
         {

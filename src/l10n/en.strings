@@ -86,6 +86,7 @@
 "setopt_lcd_ghosting" = "LCD Ghosting";
 "setopt_dither" = "Dither";
 "setopt_first_scaling_line" = "First Scaling Line";
+"setopt_line_offset" = "Line Offset";
 "setopt_stabilization" = "Stabilization";
 "setopt_crank" = "Crank";
 "setopt_crank_down" = "Down";
@@ -159,7 +160,10 @@
 "setdsc_frame_blending_30fps_only" = "Blends two consecutive frames with dithering to reproduce the Game Boy's flicker-based transparency effects.\n\nOnly needed at 30FPS.";
 "setdsc_lcd_ghosting" = "Mimics the DMG LCD's slow pixel response, smearing motion over 100 ms.\n\nOnly available in DMG Mode.";
 "setdsc_dither" = "How to represent 4-color graphics on a 1-bit display.\n\nL: bias toward light\n\nD: bias toward dark";
-"setdsc_first_scaling_line" = "Due to the 3:5 ratio between the GB's and Playdate's vertical resolutions, 1 in every 3 scanlines must be vertically squished.\n\nThis means there are three choices for which lines are to be the ones to squish.If text is uneven, try adjusting this.";
+"setdsc_first_scaling_line" = "Due to the 3:5 ratio between the GB's and Playdate's resolutions, 1 in every 3 scanlines must be vertically squished.\n\nOff skips the squish: 2x picture, 24 scanlines cut (see Line Offset).\n\nIf text is uneven, try adjusting this.";
+"setdsc_line_offset" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\n0 keeps the top, 24 keeps the bottom.\n\nPreview available in game.";
+"setdsc_line_offset_game" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\n0 keeps the top, 24 keeps the bottom.\n\nPress Ⓐ to preview.";
+"setdsc_line_offset_inactive" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\nOnly used when First Scaling Line is Off.";
 "setdsc_stabilization" = "Stabilizes scaling artifacts by making them scroll with the camera.\n\nThis prevents textures from shimmering, but may reduce performance slightly in scroll-heavy games.\n\nWorks best with Dither set to \"Staggered\".";
 "setdsc_crank" = "Start/Select mode.\n\nTurn the crank back to press Select.\n\nTurn forward to press Start.\n\nSee 'Down' for crank-down action.";
 "setdsc_crank_turbo_ab" = "Turbo Ⓐ/Ⓑ mode.\n\nCW = turbo-press Ⓐ.\nCCW = turbo-press Ⓑ.";

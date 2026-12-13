@@ -1219,9 +1219,21 @@ CB_GameScene* CB_GameScene_new(const char* rom_filename, const char* name_short,
 static void CB_GameScene_reset_screen_defaults(void)
 {
     game_picture_x_offset = CB_LCD_X;
-    game_picture_scaling = 3;
-    game_picture_y_top = 0;
-    game_picture_y_bottom = LCD_HEIGHT;
+
+    if (preferences_dither_line == 0)
+    {
+        // 2x window: offset picks which 120 GB lines are visible
+        game_picture_scaling = 0;
+        game_picture_y_top = CB_MIN(preferences_picture_offset, 24);
+        game_picture_y_bottom = game_picture_y_top + 120;
+    }
+    else
+    {
+        game_picture_scaling = 3;
+        game_picture_y_top = 0;
+        game_picture_y_bottom = LCD_HEIGHT;
+    }
+
     game_picture_background_color = kColorBlack;
     game_hide_indicator = false;
     game_invert_indicator = false;
@@ -1257,13 +1269,15 @@ void CB_GameScene_apply_script_support(CB_GameScene* gameScene)
         script_end(gameScene->script, gameScene);
         gameScene->script = NULL;
 
+        // Un-force any prefs the script locked, back to the user's values.
+        // (Before the screen defaults: reset reads the user's dither_line,
+        // not the script-forced value.)
+        script_pref_restore_originals();
+        prefs_locked_by_script = 0;
+
         // Scripts set these every frame; restore the no-script defaults so a
         // mid-game disable reverts scaling/layout (frame loop auto-refreshes).
         CB_GameScene_reset_screen_defaults();
-
-        // Un-force any prefs the script locked, back to the user's values.
-        script_pref_restore_originals();
-        prefs_locked_by_script = 0;
 
         // Revert in-memory ROM bytes patched by the script.
         script_patch_restore();
@@ -1282,6 +1296,10 @@ void CB_GameScene_apply_script_support(CB_GameScene* gameScene)
 void CB_GameScene_apply_settings(CB_GameScene* gameScene)
 {
     CB_GameSceneContext* context = gameScene->context;
+
+    // scripts own the picture bounds; no script = apply user's layout
+    if (!gameScene->script)
+        CB_GameScene_reset_screen_defaults();
 
     generate_dither_luts();
 
@@ -3150,7 +3168,7 @@ __section__(".text.tick") __space static void CB_GameScene_update(void* object, 
                     );
                     int fh = playdate->graphics->getFontHeight(CB_App->labelFont);
                     int tx = (int)game_picture_x_offset + LCD_COLUMNS - 2 * CB_LCD_X - tw - 6;
-                    int ty = (int)game_picture_y_top + 10;
+                    int ty = 10;
                     playdate->graphics->fillRect(tx - 2, ty - 2, tw + 4, fh + 4, kColorBlack);
                     playdate->graphics->setFont(CB_App->labelFont);
                     playdate->graphics->setDrawMode(kDrawModeFillWhite);
@@ -4302,6 +4320,37 @@ __section__(".rare") bool load_state_thumbnail_(
     playdate->file->close(file);
 
     return read == count;
+}
+
+// settings Line Offset peek: real picture path, temporary window
+void CB_GameScene_render_offset_preview(CB_GameScene* gameScene, unsigned offset)
+{
+    CB_GameSceneContext* context = gameScene->context;
+    if (!context->gb_initialized)
+        return;
+
+    const unsigned save_scaling = game_picture_scaling;
+    const unsigned save_y_top = game_picture_y_top;
+    const unsigned save_y_bottom = game_picture_y_bottom;
+
+    game_picture_scaling = 0;
+    game_picture_y_top = CB_MIN(offset, 24);
+    game_picture_y_bottom = game_picture_y_top + 120;
+
+    playdate->graphics->fillRect(0, 0, LCD_COLUMNS, LCD_ROWS, game_picture_background_color);
+
+    uint16_t all_dirty[LCD_HEIGHT / 16];
+    memset(all_dirty, 0xFF, sizeof(all_dirty));
+
+    update_fb_dirty_lines(
+        playdate->graphics->getFrame(), context->gb->lcd, all_dirty,
+        playdate->graphics->markUpdatedRows, context->gb->gb_reg.SCY, false, CB_dither_lut_row0,
+        CB_dither_lut_row1
+    );
+
+    game_picture_scaling = save_scaling;
+    game_picture_y_top = save_y_top;
+    game_picture_y_bottom = save_y_bottom;
 }
 
 // returns true if successful

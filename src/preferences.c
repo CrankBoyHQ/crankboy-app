@@ -15,7 +15,8 @@
 
 #include <string.h>
 
-static const int pref_version = 1;
+// v2: dither_line 0=Off, 1..3 = squished line
+static const int pref_version = 2;
 
 #define PREF(x, ...) preference_t preferences_##x;
 #include "prefs.x"
@@ -90,6 +91,15 @@ void preferences_merge_from_disk(const char* filename)
     {
         JsonObject* obj = j.data.tableval;
 
+        // no marker = v1 prefs file
+        int version = 1;
+        for (size_t i = 0; i < obj->n; ++i)
+        {
+            if (!strcmp(obj->data[i].key, "pref_version") &&
+                obj->data[i].value.type == kJSONInteger)
+                version = obj->data[i].value.data.intval;
+        }
+
         for (size_t i = 0; i < obj->n; ++i)
         {
 #define PREF(x, ...)                                      \
@@ -98,6 +108,13 @@ void preferences_merge_from_disk(const char* filename)
         preferences_##x = obj->data[i].value.data.intval; \
     };
 #include "prefs.x"
+        }
+
+        if (version < 2)
+        {
+            // pre-v2: 0..2 = squished line 1..3; 0 is now Off
+            if (preferences_dither_line <= 2)
+                ++preferences_dither_line;
         }
     }
 
@@ -153,6 +170,8 @@ int _preferences_save_to_disk(const char* filename, preferences_bitfield_t* leav
         json_set_table_value(&root, #x, json_new_int(preferences_##x)); \
     ++i;
 #include "prefs.x"
+
+    json_set_table_value(&root, "pref_version", json_new_int(pref_version));
 
     int error = write_json_to_disk(filename, root);
     free_json_data(root);

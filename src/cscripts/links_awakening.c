@@ -63,7 +63,7 @@ static ScriptData* on_begin(gb_s* gb, char* header_name)
     ScriptData* data = allocz(ScriptData);
 
     force_pref(dither_stable, false);
-    force_pref(dither_line, 0);
+    force_pref(dither_line, 1);
 
     data->is_in_fishing_scene = false;
     data->crank_cw_accumulator = 0.0f;

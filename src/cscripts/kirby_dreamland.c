@@ -156,7 +156,7 @@ static void force_prefs(void)
     force_pref(crank_dock_button, PREF_BUTTON_NONE);
     force_pref(crank_undock_button, PREF_BUTTON_NONE);
     force_pref(dither_stable, false);
-    force_pref(dither_line, 0);
+    force_pref(dither_line, 1);
 }
 
 static ScriptData* on_begin(gb_s* gb, char* header_name)
