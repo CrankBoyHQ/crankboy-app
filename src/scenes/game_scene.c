@@ -1297,8 +1297,9 @@ void CB_GameScene_apply_settings(CB_GameScene* gameScene)
 {
     CB_GameSceneContext* context = gameScene->context;
 
-    // scripts own the picture bounds; no script = apply user's layout
-    if (!gameScene->script)
+    // scripts that manage the display lock these settings and own the picture
+    // bounds; for every other script (and no script) apply the user's layout
+    if (!(prefs_locked_by_script & PREFBIT_dither_line))
         CB_GameScene_reset_screen_defaults();
 
     generate_dither_luts();

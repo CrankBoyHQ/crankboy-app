@@ -88,6 +88,19 @@ romaddr_t rom_size(void);
         prefs_locked_by_script |= PREFBIT_##pref;                    \
     } while (0)
 
+// lock a pref without forcing a value: the user setting stays as-is but
+// cannot be changed until the script ends
+#define lock_pref(pref)                                              \
+    do                                                               \
+    {                                                                \
+        if (!(prefs_locked_by_script & PREFBIT_##pref))              \
+        {                                                            \
+            script_pref_original[PREFI_##pref] = preferences_##pref; \
+            script_pref_original_mask |= PREFBIT_##pref;             \
+        }                                                            \
+        prefs_locked_by_script |= PREFBIT_##pref;                    \
+    } while (0)
+
 void poke_verify(unsigned bank, u16 addr, u8 prev, u8 val);
 
 // bank: can be -1, in which case search the whole ROM (still bank-aligned though.)

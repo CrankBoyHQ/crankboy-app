@@ -111,6 +111,7 @@ static int get_game_mode(gb_s* gb, ScriptData* data)
 
     force_pref(overclock, 2);  // means overclock ×4
     force_pref(dither_line, 1);
+    lock_pref(picture_offset);
 
     switch (game_state)
     {

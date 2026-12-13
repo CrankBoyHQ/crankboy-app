@@ -205,6 +205,9 @@ static ScriptData* on_begin(gb_s* gb, const char* header_name)
     (void)gb;
     (void)header_name;
 
+    lock_pref(dither_line);
+    lock_pref(picture_offset);
+
     ScriptData* data = allocz(ScriptData);
     data->start_armed = true;
     return data;
