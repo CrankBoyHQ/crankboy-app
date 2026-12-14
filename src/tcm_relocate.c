@@ -42,14 +42,14 @@ static struct dtcm_store_t* s_tcm_store = NULL;
 
 extern char __itcm_dmg_start[];
 extern char __itcm_dmg_end[];
-extern char __itcm_dmg_a_end[];
+extern char __itcm_dmg_interp_end[];
 extern char __itcm_dmg_batch_start[];
 extern char __itcm_dmg_batch_end[];
 extern char __itcm_dmg_cb_start[];
 extern char __itcm_dmg_cb_end[];
 extern char __itcm_cgb_start[];
 extern char __itcm_cgb_end[];
-extern char __itcm_cgb_a_end[];
+extern char __itcm_cgb_interp_end[];
 extern char __itcm_cgb_batch_start[];
 extern char __itcm_cgb_batch_end[];
 extern char __itcm_cgb_cb_start[];
@@ -215,17 +215,17 @@ __section__(".rare") void tcm_relocate(bool cgb)
     }
 
     void* itcm_start = cgb ? &__itcm_cgb_start : &__itcm_dmg_start;
-    void* itcm_a_end = cgb ? &__itcm_cgb_a_end : &__itcm_dmg_a_end;
+    void* itcm_interp_end = cgb ? &__itcm_cgb_interp_end : &__itcm_dmg_interp_end;
     void* itcm_batch_start = cgb ? &__itcm_cgb_batch_start : &__itcm_dmg_batch_start;
     void* itcm_batch_end = cgb ? &__itcm_cgb_batch_end : &__itcm_dmg_batch_end;
     void* itcm_cb_start = cgb ? &__itcm_cgb_cb_start : &__itcm_dmg_cb_start;
     void* itcm_cb_end = cgb ? &__itcm_cgb_cb_end : &__itcm_dmg_cb_end;
 
     // Core is split into two independently-relocatable blocks:
-    // A (hot: read/write helpers + cb + micro) and batch (batch-level:
+    // interp (hot: read/write helpers + interpreter) and batch (batch-level:
     // step_cpu/run_frame). Splitting lets the blocks fit smaller pockets
     // and allows batch to fall back to flash when space runs out.
-    uintptr_t core_size = itcm_a_end - itcm_start;
+    uintptr_t core_size = itcm_interp_end - itcm_start;
     uintptr_t core_batch_size = itcm_batch_end - itcm_batch_start;
 
     // DTCM relocation controlled by the TCM Mode preference (default on).

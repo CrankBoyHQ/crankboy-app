@@ -88,7 +88,7 @@ jobs:
             # Step 5: Build the Project for Device
             - name: Build Project for Device
               env:
-                  COMMON_FLAGS: "-DENABLE_CPU_VALIDATION=0 -DGITHUB_RELEASE=1"
+                  COMMON_FLAGS: "-DGITHUB_RELEASE=1"
               run: make -j$(nproc) device
 
             # Step 5: Package the device build as a zip file
@@ -181,7 +181,7 @@ jobs:
             # Step 5: Build a universal .pdx for both Device and Simulator
             - name: Build Universal Project (Device & Simulator)
               env:
-                  COMMON_FLAGS: "-DENABLE_CPU_VALIDATION=0 -DGITHUB_RELEASE=1"
+                  COMMON_FLAGS: "-DGITHUB_RELEASE=1"
               run: make -j$(nproc)
 
             # Step 6: Package the simulator build as a zip file
@@ -256,7 +256,7 @@ jobs:
             # Step 4: Build Universal Project (Device & Simulator)
             - name: Build Universal Project (Device & Simulator)
               env:
-                  COMMON_FLAGS: "-DENABLE_CPU_VALIDATION=0 -DGITHUB_RELEASE=1"
+                  COMMON_FLAGS: "-DGITHUB_RELEASE=1"
               run: make -j$(sysctl -n hw.ncpu)
 
             # Step 5: Import Code Signing Certificates
@@ -394,7 +394,7 @@ jobs:
               run: |
                   export PLAYDATE_SDK_PATH="$(pwd)/PlaydateSDK"
                   export PATH="$(pwd)/gcc-arm-toolchain/bin:$PATH"
-                  export COMMON_FLAGS="-DENABLE_CPU_VALIDATION=0 -DGITHUB_RELEASE=1"
+                  export COMMON_FLAGS="-DGITHUB_RELEASE=1"
                   # Create build directory
                   mkdir -p build
 

@@ -55,13 +55,14 @@ SECTIONS
 		/* code to copy to TCM, seemingly runs faster */
 		. = ALIGN(0x1000);
 		. += 0xDE6;
-		/* Core split: A block (hot: helpers+cb+micro) and B block (batch-level:
-		 * step_cpu/run_frame) relocate independently into separate pockets. */
+		/* Core split: interp block (hot: short helpers + interpreter) and batch
+		 * block (batch-level: step_cpu/run_frame) relocate independently into
+		 * separate pockets. */
         __itcm_dmg_start = .;
 			*(.itcm.dmg.short)
 			. = ALIGN(32); . += 0x6;
-			*(.itcm.dmg.micro)
-        __itcm_dmg_a_end = .;
+			*(.itcm.dmg.interp)
+        __itcm_dmg_interp_end = .;
 		. = ALIGN(32);
         __itcm_dmg_cb_start = .;
 			*(.itcm.dmg.cb)
@@ -80,8 +81,8 @@ SECTIONS
         __itcm_cgb_start = .;
 			*(.itcm.cgb.short)
 			. = ALIGN(32); . += 0x6;
-			*(.itcm.cgb.micro)
-        __itcm_cgb_a_end = .;
+			*(.itcm.cgb.interp)
+        __itcm_cgb_interp_end = .;
 		. = ALIGN(32);
         __itcm_cgb_cb_start = .;
 			*(.itcm.cgb.cb)

@@ -23,11 +23,6 @@
 #error "PGB_TEMPLATE must be defined"
 #endif
 
-#ifdef TARGET_SIMULATOR
-/* Harness diagnostic: 1-instruction batches for per-batch sampling. */
-static unsigned pgb_debug_batch1;
-#endif
-
 #include "../src/app.h"  // IWYU pragma: keep
 #include "../src/preferences.h"
 #include "../src/utility.h"
@@ -48,12 +43,11 @@ __draw static void $(__gb_update_stat_irq)(gb_s* gb)
     if (!(gb->gb_reg.LCDC & LCDC_ENABLE))
         return;
 
-    bool line_is_high =
-        ((gb->gb_reg.STAT & STAT_MODE_0_INTR) && (gb->lcd_mode == LCD_HBLANK)) ||
-        ((gb->gb_reg.STAT & STAT_MODE_1_INTR) && (gb->lcd_mode == LCD_VBLANK)) ||
-        ((gb->gb_reg.STAT & STAT_MODE_2_INTR) && (gb->lcd_mode == LCD_SEARCH_OAM) &&
-         !gb->direct.first_scanline_besu_skip) ||
-        ((gb->gb_reg.STAT & STAT_LYC_INTR) && (gb->gb_reg.STAT & STAT_LYC_COINC));
+    bool line_is_high = ((gb->gb_reg.STAT & STAT_MODE_0_INTR) && (gb->lcd_mode == LCD_HBLANK)) ||
+                        ((gb->gb_reg.STAT & STAT_MODE_1_INTR) && (gb->lcd_mode == LCD_VBLANK)) ||
+                        ((gb->gb_reg.STAT & STAT_MODE_2_INTR) && (gb->lcd_mode == LCD_SEARCH_OAM) &&
+                         !gb->direct.first_scanline_besu_skip) ||
+                        ((gb->gb_reg.STAT & STAT_LYC_INTR) && (gb->gb_reg.STAT & STAT_LYC_COINC));
 
     /* On a rising edge (from low to high), request the interrupt. */
     if (!gb->direct.stat_line && line_is_high)
@@ -89,7 +83,7 @@ __core_section("short") static uint8_t $(__gb_read)(gb_s* gb, const uint16_t add
         // HLE is CGB-only (hle_enabled implies cgb_mode): games wait on HRAM
         // flags set by ISRs ("ldh a,(x); and a; jr z").
         if (gb->hle_enabled)
-            return HLE_CALL_READ(__gb_hle_read_shared, gb, addr, val);
+            return HLE_CALL_READ(__gb_hle_read, gb, addr, val);
 #endif
         return val;
     }
@@ -385,7 +379,7 @@ __rare static u8 $(__gb_rare_instruction)(gb_s* restrict gb, uint8_t opcode)
 }
 
 /* CB sub-interpreter: per-instruction hot path, keep in the A (hot) block
- * even if the compiler chooses not to inline it into micro. */
+ * even if the compiler chooses not to inline it into the interpreter. */
 __core_section("cb") __attribute__((noinline)) static uint8_t $(__gb_execute_cb)(gb_s* gb)
 {
     uint8_t inst_cycles;
@@ -1269,8 +1263,8 @@ __draw __attribute__((noinline)) void $(__gb_draw_line)(gb_s* restrict gb)
 __draw static void $(__gb_ppu_mode3_setup)(gb_s* gb)
 {
     uint16_t mode3_cycles = PPU_MODE_3_VRAM_MIN_CYCLES;
-    uint16_t tail_stalls = 0;   /* stalls at xpos >= 166 */
-    uint16_t tail167 = 0;       /* stalls exactly at xpos 167 */
+    uint16_t tail_stalls = 0; /* stalls at xpos >= 166 */
+    uint16_t tail167 = 0;     /* stalls exactly at xpos 167 */
     const bool besu_skip = gb->direct.first_scanline_besu_skip;
     $(pgb_visible_sprite_count) = 0;
 
@@ -1345,9 +1339,10 @@ __draw static void $(__gb_ppu_mode3_setup)(gb_s* gb)
                      * never fetched, zero penalty; still occupies the budget. */
                     if (x < 168 && mode3_cycles < PPU_MODE_3_VRAM_MAX_CYCLES)
                     {
-                        const uint8_t cost = (sprites_found > 0 && x == last_penalty_x)
-                            ? 6
-                            : sprite_penalty_lut[((gb->display.latched_scx & 7) + x) & 7];
+                        const uint8_t cost =
+                            (sprites_found > 0 && x == last_penalty_x)
+                                ? 6
+                                : sprite_penalty_lut[((gb->display.latched_scx & 7) + x) & 7];
                         mode3_cycles += cost;
                         /* Stalls at xpos >= 166 land past the m0-event's
                          * reference point; the 167-only part stays inside
@@ -1365,7 +1360,6 @@ __draw static void $(__gb_ppu_mode3_setup)(gb_s* gb)
             }
             $(pgb_visible_sprite_count) = sprites_found;
         }
-
     }
 
     bool win_visible = (gb->gb_reg.LCDC & LCDC_WINDOW_ENABLE) && (gb->gb_reg.WX <= 166) &&
@@ -1444,11 +1438,6 @@ __core static uint32_t $(__gb_timer_distance)(gb_s* gb)
  * mode-3 -> HBlank boundary, and never runs past a pending TIMA overflow. */
 __core static unsigned $(__gb_batch_budget)(gb_s* gb)
 {
-#ifdef TARGET_SIMULATOR
-    if (pgb_debug_batch1)
-        return 4; // one instruction per call
-#endif
-
     unsigned budget_ppu;
 
     if (!(gb->gb_reg.LCDC & LCDC_ENABLE))
@@ -1509,19 +1498,18 @@ __core static unsigned $(__gb_batch_budget)(gb_s* gb)
         bool boundary_may_dispatch;
         if (gb->lcd_mode == LCD_HBLANK)
         {
-            boundary_may_dispatch =
-                pgb_stat_edge_at_line_end(ie_stat, ie_vbl, gb->gb_reg.STAT,
-                                          gb->gb_reg.LY + 1 == LCD_HEIGHT, true,
-                                          next_ly, gb->gb_reg.LYC);
+            boundary_may_dispatch = pgb_stat_edge_at_line_end(
+                ie_stat, ie_vbl, gb->gb_reg.STAT, gb->gb_reg.LY + 1 == LCD_HEIGHT, true, next_ly,
+                gb->gb_reg.LYC
+            );
         }
-        else // LCD_VBLANK: line ticks raise no STAT edges; only the LYC
-             // match, the frame-end OAM entry, and the 153 short-line wrap
-             // (an LYC match on LY 0) can dispatch.
+        else  // LCD_VBLANK: line ticks raise no STAT edges; only the LYC
+              // match, the frame-end OAM entry, and the 153 short-line wrap
+              // (an LYC match on LY 0) can dispatch.
         {
-            boundary_may_dispatch =
-                (ie_stat && (gb->gb_reg.STAT & STAT_MODE_2_INTR)) ||
-                (ie_stat && (gb->gb_reg.STAT & STAT_LYC_INTR) &&
-                 (next_ly == gb->gb_reg.LYC || gb->gb_reg.LY == 153));
+            boundary_may_dispatch = (ie_stat && (gb->gb_reg.STAT & STAT_MODE_2_INTR)) ||
+                                    (ie_stat && (gb->gb_reg.STAT & STAT_LYC_INTR) &&
+                                     (next_ly == gb->gb_reg.LYC || gb->gb_reg.LY == 153));
         }
         bool ly_poll_read = false;
         if (gb->gb_ime && gb->lcd_mode == LCD_HBLANK && gb->gb_reg.LY + 1 == LCD_HEIGHT)
@@ -1535,8 +1523,7 @@ __core static unsigned $(__gb_batch_budget)(gb_s* gb)
                 const uint8_t jump = CORE_CALL_READ($(__gb_read), gb, at + 4);
                 if (CORE_CALL_READ($(__gb_read), gb, at) == 0xF0 &&
                     CORE_CALL_READ($(__gb_read), gb, at + 1) == 0x44 &&
-                    CORE_CALL_READ($(__gb_read), gb, at + 2) == 0xFE &&
-                    (jump & 0xE7) == 0x20 &&
+                    CORE_CALL_READ($(__gb_read), gb, at + 2) == 0xFE && (jump & 0xE7) == 0x20 &&
                     at + 6 + (int8_t)CORE_CALL_READ($(__gb_read), gb, at + 5) == at)
                 {
                     ly_poll_read = true;
@@ -1544,13 +1531,13 @@ __core static unsigned $(__gb_batch_budget)(gb_s* gb)
                 }
             }
         }
-        budget_ppu = (gb->lcd_mode == LCD_TRANSFER) ? d1
-                   : (gb->lcd_mode == LCD_SEARCH_OAM) ? (d1 + MIN(d2, BATCH_CROSS_MAX))
-                   : (gb->lcd_mode == LCD_HBLANK && gb->gb_reg.LY + 1 == LCD_HEIGHT &&
-                      !gb->gb_halt)
-                          ? (d1 + MIN(d2, (gb->gb_ime && !ly_poll_read) ? 0 : BATCH_CROSS_MAX))
-                   : boundary_may_dispatch ? d1
-                                                      : (d1 + MIN(d2, BATCH_CROSS_MAX));
+        budget_ppu =
+            (gb->lcd_mode == LCD_TRANSFER)     ? d1
+            : (gb->lcd_mode == LCD_SEARCH_OAM) ? (d1 + MIN(d2, BATCH_CROSS_MAX))
+            : (gb->lcd_mode == LCD_HBLANK && gb->gb_reg.LY + 1 == LCD_HEIGHT && !gb->gb_halt)
+                ? (d1 + MIN(d2, (gb->gb_ime && !ly_poll_read) ? 0 : BATCH_CROSS_MAX))
+            : boundary_may_dispatch ? d1
+                                    : (d1 + MIN(d2, BATCH_CROSS_MAX));
     }
 
     /* Timer clamp only matters when the timer can raise an interrupt.
@@ -1578,8 +1565,8 @@ __core static unsigned $(__gb_batch_budget)(gb_s* gb)
 }
 
 /* Micro interpreter: per-instruction hot loop, lives in the A (hot) block.
- * step_cpu (B block) calls it through MICRO_CALL. */
-__core_section("micro") static unsigned $(__gb_run_instruction_micro)(gb_s* gb)
+ * step_cpu (B block) calls it through CORE_CALL_U32. */
+__core_section("interp") static unsigned $(__gb_run_instruction)(gb_s* gb)
 {
 #define FETCH8(gb) $(__gb_fetch8)(gb)
 
@@ -1625,11 +1612,11 @@ __core_section("micro") static unsigned $(__gb_run_instruction_micro)(gb_s* gb)
         BATCH_TAIL();                                                \
     } while (0)
 
-#define TAIL_CB()                        \
-    do                                   \
-    {                                    \
+#define TAIL_CB()                                              \
+    do                                                         \
+    {                                                          \
         cycles = CORE_CALL_EXECUTE_CB($(__gb_execute_cb), gb); \
-        BATCH_TAIL();                    \
+        BATCH_TAIL();                                          \
     } while (0)
 
     /* Opcode -> handler cluster. */
@@ -1653,8 +1640,7 @@ __core_section("micro") static unsigned $(__gb_run_instruction_micro)(gb_s* gb)
         &&h_ld_r8_d8, &&h_misc_flag, &&h_add_hl_r16, &&h_ld_x_x,   &&h_alu,         &&h_ret_cc,
         &&h_pop,      &&h_jp_cc,     &&h_jp,         &&h_call_cc,  &&h_push,        &&h_alu_d8,
         &&h_rst,      &&h_ret,       &&h_cb,         &&h_call,     &&h_ldh_a8,      &&h_ldh_c,
-        &&h_jp_hl,    &&h_di,        &&h_ei,         &&h_ld_a16,   &&h_rare,
-        &&h_sp_r8,
+        &&h_jp_hl,    &&h_di,        &&h_ei,         &&h_ld_a16,   &&h_rare,        &&h_sp_r8,
     };
 
     u16 _pc = gb->cpu_reg.pc;
@@ -2201,8 +2187,7 @@ h_ld_a16:
         {
             /* FA reads TIMA at the final M-cycle end; other reads keep
              * the calibrated read projection. */
-            pgb_write_cycle = (uint16_t)(batch_cycles +
-                (v == 0xFF05 ? cycles : cycles - 4));
+            pgb_write_cycle = (uint16_t)(batch_cycles + (v == 0xFF05 ? cycles : cycles - 4));
             gb->cpu_reg.a = $(__gb_read)(gb, v);
         }
         else
@@ -2291,9 +2276,8 @@ __core static uint16_t $(__gb_calc_halt_cycles)(gb_s* gb)
 #if PGB_IS_CGB
     /* CGB: the mode-2 STAT pulse precedes the line-144 wrap by 4T (mode
      * glitches to OAM before LY wraps) -- wake at the pulse. DMG: boundary. */
-    if (gb->lcd_mode == LCD_HBLANK && gb->gb_reg.LY == LCD_HEIGHT - 1 &&
-        !gb->direct.stat_line && (gb->gb_reg.STAT & STAT_MODE_2_INTR) &&
-        ppu_cycles_remaining > 4)
+    if (gb->lcd_mode == LCD_HBLANK && gb->gb_reg.LY == LCD_HEIGHT - 1 && !gb->direct.stat_line &&
+        (gb->gb_reg.STAT & STAT_MODE_2_INTR) && ppu_cycles_remaining > 4)
         ppu_cycles_remaining -= 4;
 #endif
 
@@ -2368,74 +2352,6 @@ __core static uint16_t $(__gb_calc_halt_cycles)(gb_s* gb)
     return (uint16_t)cycles;
 }
 
-#if CPU_VALIDATE == 1
-/* Batch-aware reference: replay the micro's batch loop one instruction at a
- * time via __gb_run_instruction, mirroring the tail exactly, so the final
- * state can be diffed against the micro batch. Validation-only (simulator). */
-static unsigned $(__gb_run_instruction_reference_batch)(gb_s* gb)
-{
-    unsigned batch_cycles = 0;
-    const unsigned batch_budget = $(__gb_batch_budget)(gb);
-
-    gb->direct.intr_pending = gb->gb_ime && (gb->gb_reg.IF & gb->gb_reg.IE & ANY_INTR);
-
-    u8 opcode = $(__gb_fetch8)(gb);
-
-    for (;;)
-    {
-        /* halt-bug fixup (mirrors NEXT_DISPATCH) */
-        if unlikely (gb->gb_halt_bug)
-        {
-            if (gb->gb_halt_bug == 1)
-                gb->cpu_reg.pc = gb->gb_halt_bug_pc;
-            gb->gb_halt_bug--;
-        }
-
-        unsigned cycles = __gb_run_instruction(gb, opcode);
-        batch_cycles += cycles;
-
-        /* Mirror the micro's intr_pending cache maintenance: __gb_run_instruction
-         * predates the cache and only updates ime/ime_countdown for DI/RETI. */
-        if (opcode == 0xF3) /* DI */
-            gb->direct.intr_pending = 0;
-        else if (opcode == 0xD9) /* RETI */
-            gb->direct.intr_pending = (gb->gb_reg.IF & gb->gb_reg.IE & ANY_INTR) != 0;
-
-        /* batch tail (mirrors next_instruction, duplicated by design) */
-        pgb_batch_elapsed = batch_cycles;
-        pgb_write_cycle = (uint16_t)batch_cycles;
-        if unlikely (pgb_dma_write_pending)
-        {
-            pgb_dma_write_pending = 0;
-            pgb_dma_write_offset = (uint16_t)(batch_cycles - 4);
-        }
-        if unlikely (gb->gb_ime_countdown > 0 && --gb->gb_ime_countdown == 0)
-        {
-            gb->gb_ime = 1;
-            gb->direct.intr_pending = (gb->gb_reg.IF & gb->gb_reg.IE & ANY_INTR) != 0;
-        }
-        if unlikely (
-            gb->gb_halt || gb->gb_stop || (PGB_IS_CGB ? gb->gb_hle : false) ||
-            gb->direct.intr_pending
-        )
-            break;
-        if (batch_cycles >= batch_budget)
-            break;
-
-        opcode = $(__gb_fetch8)(gb);
-    }
-
-    pgb_div_write_offset = 0;
-    pgb_tima_write_offset = 0;
-    pgb_lcd_on_offset = 0;
-    pgb_lcd_off_offset = 0;
-    pgb_dma_write_offset = 0;
-    pgb_batch_elapsed = 0;
-    pgb_write_cycle = 0;
-    return batch_cycles;
-}
-#endif
-
 /**
  * Internal function used to step the CPU.
  */
@@ -2472,158 +2388,8 @@ __core unsigned int $(__gb_step_cpu)(gb_s* gb)
         goto done_instr_timing;
     }
 
-#if CPU_VALIDATE == 0
-    // __gb_run_instruction_micro runs the whole cycle-budget batch internally.
-    inst_cycles = MICRO_CALL($(__gb_run_instruction_micro), gb);
-#else
-    // Run the micro batch, then replay it via the batch-aware reference and
-    // diff the final state.
-
-    if (gb->cpu_reg.pc < 0x8000 && __gb_read_full(gb, gb->cpu_reg.pc) == CB_HW_BREAKPOINT_OPCODE)
-    {
-        // can't validate if breakpoint
-        inst_cycles = MICRO_CALL($(__gb_run_instruction_micro), gb);
-    }
-    else
-    {
-        const u16 pc = gb->cpu_reg.pc;
-        static u8 _wram[2][WRAM_SIZE_CGB];
-        static u8 _vram[2][VRAM_SIZE_CGB];
-        static u8 _cart_ram[2][0x20000];
-        static gb_s _gb[2];
-
-        memcpy(_wram[0], gb->wram, WRAM_SIZE_CGB);
-        memcpy(_vram[0], gb->vram, VRAM_SIZE_CGB);
-        if (gb->gb_cart_ram_size > 0)
-            memcpy(_cart_ram[0], gb->gb_cart_ram, gb->gb_cart_ram_size);
-        memcpy(&_gb[0], gb, sizeof(*gb));
-
-        // reference first: replay the batch one instruction at a time
-        // (pgb_in_reference keeps render-only side effects out of the replay)
-#ifdef TARGET_SIMULATOR
-        pgb_in_reference = true;
-#endif
-        unsigned inst_cycles_ref = $(__gb_run_instruction_reference_batch)(gb);
-#ifdef TARGET_SIMULATOR
-        pgb_in_reference = false;
-#endif
-
-        gb->cpu_reg.f &= 0xF0;
-
-        memcpy(_wram[1], gb->wram, WRAM_SIZE_CGB);
-        memcpy(_vram[1], gb->vram, VRAM_SIZE_CGB);
-        memcpy(&_gb[1], gb, sizeof(gb_s));
-        if (gb->gb_cart_ram_size > 0)
-            memcpy(_cart_ram[1], gb->gb_cart_ram, gb->gb_cart_ram_size);
-
-        memcpy(gb->wram, _wram[0], WRAM_SIZE_CGB);
-        memcpy(gb->vram, _vram[0], VRAM_SIZE_CGB);
-        memcpy(gb, &_gb[0], sizeof(gb_s));
-        if (gb->gb_cart_ram_size > 0)
-            memcpy(gb->gb_cart_ram, _cart_ram[0], gb->gb_cart_ram_size);
-
-        // micro last, so gb ends as the micro result (the on-device state)
-        inst_cycles = MICRO_CALL($(__gb_run_instruction_micro), gb);
-
-        gb->cpu_reg.f &= 0xF0;
-
-        if (memcmp(gb->wram, _wram[1], WRAM_SIZE_CGB))
-        {
-            gb->gb_frame = 1;
-            playdate->system->error("difference in wram after batch (pc=%x)", pc);
-        }
-        if (memcmp(gb->vram, _vram[1], VRAM_SIZE_CGB))
-        {
-            gb->gb_frame = 1;
-            playdate->system->error("difference in vram after batch (pc=%x)", pc);
-        }
-        if (memcmp(gb->gb_cart_ram, _cart_ram[1], gb->gb_cart_ram_size))
-        {
-            gb->gb_frame = 1;
-            playdate->system->error("difference in cart ram after batch (pc=%x)", pc);
-        }
-
-        if (memcmp(&gb->cpu_reg, &_gb[1].cpu_reg, sizeof(struct PGB_VERSIONED(cpu_registers_s))))
-        {
-            gb->gb_frame = 1;
-            playdate->system->error("difference in CPU regs after batch (pc=%x)", pc);
-            if (gb->cpu_reg.af != _gb[1].cpu_reg.af)
-            {
-                playdate->system->error(
-                    "AF, was %x, expected %x", gb->cpu_reg.af, _gb[1].cpu_reg.af
-                );
-            }
-            if (gb->cpu_reg.bc != _gb[1].cpu_reg.bc)
-            {
-                playdate->system->error(
-                    "BC, was %x, expected %x", gb->cpu_reg.bc, _gb[1].cpu_reg.bc
-                );
-            }
-            if (gb->cpu_reg.de != _gb[1].cpu_reg.de)
-            {
-                playdate->system->error(
-                    "DE, was %x, expected %x", gb->cpu_reg.de, _gb[1].cpu_reg.de
-                );
-            }
-            if (gb->cpu_reg.hl != _gb[1].cpu_reg.hl)
-            {
-                playdate->system->error(
-                    "HL, was %x, expected %x", gb->cpu_reg.hl, _gb[1].cpu_reg.hl
-                );
-            }
-            if (gb->cpu_reg.sp != _gb[1].cpu_reg.sp)
-            {
-                playdate->system->error(
-                    "SP, was %x, expected %x", gb->cpu_reg.sp, _gb[1].cpu_reg.sp
-                );
-            }
-            if (gb->cpu_reg.pc != _gb[1].cpu_reg.pc)
-            {
-                playdate->system->error(
-                    "PC, was %x, expected %x", gb->cpu_reg.pc, _gb[1].cpu_reg.pc
-                );
-            }
-            goto printregs;
-        }
-
-        // assert audio data is final member of gb_s
-        CB_ASSERT(sizeof(gb_s) - sizeof(audio_data) == offsetof(gb_s, audio));
-        const size_t gb_cmp_len = offsetof(gb_s, audio);
-        size_t gb_off = 0;
-        const uint8_t* gb_pa = (const uint8_t*)gb;
-        const uint8_t* gb_pb = (const uint8_t*)&_gb[1];
-        while (gb_off < gb_cmp_len && gb_pa[gb_off] == gb_pb[gb_off])
-            gb_off++;
-        if (gb_off < gb_cmp_len)
-        {
-            gb->gb_frame = 1;
-            playdate->system->error(
-                "difference in gb struct after batch (pc=%x, off=%u)", pc, (unsigned)gb_off
-            );
-            goto printregs;
-        }
-
-        if (false)
-        {
-        printregs:
-            playdate->system->logToConsole("AF %x -> %x", _gb[0].cpu_reg.af, gb->cpu_reg.af);
-            playdate->system->logToConsole("BC %x -> %x", _gb[0].cpu_reg.bc, gb->cpu_reg.bc);
-            playdate->system->logToConsole("DE %x -> %x", _gb[0].cpu_reg.de, gb->cpu_reg.de);
-            playdate->system->logToConsole("HL %x -> %x", _gb[0].cpu_reg.hl, gb->cpu_reg.hl);
-            playdate->system->logToConsole("SP %x -> %x", _gb[0].cpu_reg.sp, gb->cpu_reg.sp);
-            playdate->system->logToConsole("PC %x -> %x", _gb[0].cpu_reg.pc, gb->cpu_reg.pc);
-        }
-
-        if (inst_cycles != inst_cycles_ref)
-        {
-            gb->gb_frame = 1;
-            playdate->system->error(
-                "cycle difference after batch (pc=%x, expected %d, was %d)", pc, inst_cycles_ref,
-                inst_cycles
-            );
-        }
-    }
-#endif
+    // __gb_run_instruction runs the whole cycle-budget batch internally.
+    inst_cycles = CORE_CALL_U32($(__gb_run_instruction), gb);
 
 dispatch_tail:
 
@@ -2896,8 +2662,10 @@ done_instr_timing:
                     {
                         gb->counter.lcd_count -= gb->display.current_mode3_cycles;
 
-                        if likely (!gb->direct.frame_skip && gb->lcd_master_enable &&
-                                       !*pgb_lcd_first_frame_slot(gb))
+                        if likely (
+                            !gb->direct.frame_skip && gb->lcd_master_enable &&
+                            !*pgb_lcd_first_frame_slot(gb)
+                        )
                         {
                             // draw cluster may be relocated into the main DTCM
                             // pool (rev A); call via the offset-adjusted pointer.
@@ -2964,8 +2732,7 @@ done_instr_timing:
                              * VBlank entry while the line is still low. On CGB
                              * the equivalent edge pulses ~4T earlier (fired in
                              * the HBlank case above). */
-                            if (!gb->direct.stat_line &&
-                                (gb->gb_reg.STAT & STAT_MODE_2_INTR))
+                            if (!gb->direct.stat_line && (gb->gb_reg.STAT & STAT_MODE_2_INTR))
                                 gb->gb_reg.IF |= LCDC_INTR;
 #endif
 
