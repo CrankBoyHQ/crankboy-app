@@ -1570,10 +1570,6 @@ __section__(".text.main") void CB_update(float dt)
         DTCM_VERIFY();
     }
 
-#if CB_DEBUG
-    playdate->display->setRefreshRate(60);
-#else
-
     float refreshRate = 30.0f;
 
     if (CB_App->scene)
@@ -1581,17 +1577,12 @@ __section__(".text.main") void CB_update(float dt)
         refreshRate = CB_App->scene->preferredRefreshRate;
     }
 
-#if CAP_FRAME_RATE
-    // cap frame rate
     if (refreshRate > 0)
     {
         float refreshInterval = 1.0f / refreshRate;
         while (playdate->system->getElapsedTime() < refreshInterval)
             ;
     }
-#endif
-
-#endif
     DTCM_VERIFY_DEBUG();
 }
 

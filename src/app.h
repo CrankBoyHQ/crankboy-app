@@ -289,9 +289,6 @@ const char* CB_get_forwarded_path(const char* path);
     __attribute__((optimize("Os")))
 #endif
 
-// don't exceed 60 fps
-#define CAP_FRAME_RATE 1
-
 #define SAVE_STATE_SLOT_COUNT 10
 #define SAVE_SLOT_COUNT 10
 #define SAVE_STATE_THUMBNAIL_W 160

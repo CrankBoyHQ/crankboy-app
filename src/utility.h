@@ -41,8 +41,6 @@ extern const uint8_t* const lcdp_dither_white[7];
 
 #define FORCE_INLINE __attribute__((always_inline)) inline
 
-#define CB_DEBUG false
-
 #define CB_LCD_WIDTH 320
 #define CB_LCD_HEIGHT 240
 #define CB_LCD_ROWSIZE 40
