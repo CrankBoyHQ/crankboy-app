@@ -503,7 +503,6 @@ extern intptr_t core_itcm_offset_cb;
 #define CORE_CALL_PTR(fn) ((char*)(void*)(fn))
 #endif
 #define CORE_CALL_READ(fn, gb_, a_) ((u8 (*)(gb_s*, u16))CORE_CALL_PTR(fn))(gb_, a_)
-#define CORE_CALL_READ32(fn, gb_, a_) ((uint32_t (*)(gb_s*, u16))CORE_CALL_PTR(fn))(gb_, a_)
 #if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
 #define CORE_CALL_PTR_BATCH(fn) ((char*)(void*)(fn) + core_itcm_offset_batch)
 #else
@@ -519,23 +518,15 @@ extern intptr_t core_itcm_offset_cb;
 
 /* The CB interpreter cluster (0xCB prefix) relocates independently. */
 #if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
-#define CORE_CALL_EXECUTE_CB(fn, gb_) \
-    ((uint8_t (*)(gb_s*))((char*)(void*)(fn) + core_itcm_offset_cb))(gb_)
+#define CORE_CALL_PTR_CB(fn) ((char*)(void*)(fn) + core_itcm_offset_cb)
 #else
-#define CORE_CALL_EXECUTE_CB(fn, gb_) (fn)(gb_)
+#define CORE_CALL_PTR_CB(fn) ((char*)(void*)(fn))
 #endif
+#define CORE_CALL_EXECUTE_CB(fn, gb_) ((uint8_t (*)(gb_s*))CORE_CALL_PTR_CB(fn))(gb_)
 
 /* B block -> A block calls: same relocation principle. */
-#if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
 #define CORE_CALL_U32(fn, gb_) ((uint32_t (*)(gb_s*))CORE_CALL_PTR(fn))(gb_)
-#else
-#define CORE_CALL_U32(fn, gb_) (fn)(gb_)
-#endif
-#if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
 #define CORE_CALL_U32_BATCH(fn, gb_) ((uint32_t (*)(gb_s*))CORE_CALL_PTR_BATCH(fn))(gb_)
-#else
-#define CORE_CALL_U32_BATCH(fn, gb_) (fn)(gb_)
-#endif
 
 __draw_cgb static void __gb_update_stat_irq__cgb(gb_s* gb);
 __draw_cgb static void __gb_update_lyc_and_stat_irq__cgb(gb_s* gb);

@@ -17,24 +17,14 @@ extern intptr_t core_itcm_offset_batch;
 extern intptr_t core_itcm_offset_cb;
 #endif
 
-// Resolve a core A/B block function pointer through its relocation offset
+// Resolve a core batch block function pointer through its relocation offset
 // (0 = flash copy, correct). Plain passthrough when ITCM_CORE is disabled.
 #if ITCM_CORE
-static inline void* tcm_core_fn(void* fn)
-{
-    return (void*)((uintptr_t)fn + core_itcm_offset);
-}
-
 static inline void* tcm_core_fn_batch(void* fn)
 {
     return (void*)((uintptr_t)fn + core_itcm_offset_batch);
 }
 #else
-static inline void* tcm_core_fn(void* fn)
-{
-    return fn;
-}
-
 static inline void* tcm_core_fn_batch(void* fn)
 {
     return fn;
