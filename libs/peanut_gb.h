@@ -1528,47 +1528,23 @@ __shell static void __gb_rare_write(gb_s* gb, const uint16_t addr, const uint8_t
         case 0x55:  // HDMA5 (VRAM DMA)
             if (gb->is_cgb_mode)
             {
-                int was_len = (unsigned)gb->cgb_hdma_len;
                 gb->cgb_hdma_len = val & 0x7F;
                 bool was_active = gb->cgb_hdma_active;
                 gb->cgb_hdma_active = (val >> 7);
 
-                if (!gb->cgb_hdma_active && was_active)
+                /* Stop (bit7=0 while active) and async HDMA start need no
+                 * immediate work; the latter transfers per HBlank. A write
+                 * while inactive is a GDMA: perform it in full now. */
+                if (!gb->cgb_hdma_active && !was_active)
                 {
-#if 0
-                    playdate->system->logToConsole(
-                        "active HDMA stopped, pc=%x, len was %d", gb->cpu_reg.pc, was_len
-                    );
-#endif
-                }
-                else
-                {
-                    if (gb->cgb_hdma_active)
-                    {
-#if 0
-                        playdate->system->logToConsole(
-                            "HDMA (async) 0x%x -> 0x%x, len=%d, pc=%x", gb->cgb_hdma_src,
-                            gb->cgb_hdma_dst, gb->cgb_hdma_len, gb->cpu_reg.pc
-                        );
-#endif
-                    }
-                    else
-                    {
-#if 0
-                        playdate->system->logToConsole(
-                            "HDMA 0x%x -> 0x%x, len=%d, pc=%x", gb->cgb_hdma_src,
-                            gb->cgb_hdma_dst, gb->cgb_hdma_len, gb->cpu_reg.pc
-                        );
-#endif
-                        gb->cgb_hdma_active = true;
-                        while (gb->cgb_hdma_active)
-                            __gb_do_hdma(gb);
+                    gb->cgb_hdma_active = true;
+                    while (gb->cgb_hdma_active)
+                        __gb_do_hdma(gb);
 
-                        /* GDMA CPU stall: (len+1)x8 M-cycles, charged in PPU-domain
-                         * T-cycles (x32) -- same duration in single and double speed. */
-                        gb->cgb_gdma_halt_period = (uint16_t)((val & 0x7F) + 1) * 32;
-                        gb->gb_halt = 1;
-                    }
+                    /* GDMA CPU stall: (len+1)x8 M-cycles, charged in PPU-domain
+                     * T-cycles (x32) -- same duration in single and double speed. */
+                    gb->cgb_gdma_halt_period = (uint16_t)((val & 0x7F) + 1) * 32;
+                    gb->gb_halt = 1;
                 }
             }
             return;
@@ -5304,19 +5280,6 @@ __section__(".rare") enum gb_init_error_e gb_init(
     {
         requires_cgb = false;
     }
-
-#if 0 /* ignore checksum */
-    /* Check valid ROM using checksum value. */
-    {
-        uint8_t x = 0;
-
-        for (uint16_t i = 0x0134; i <= 0x014C; i++)
-            x = x - gb->gb_rom[i] - 1;
-
-        if (x != gb->gb_rom[ROM_HEADER_CHECKSUM_LOC])
-            return GB_INIT_INVALID_CHECKSUM;
-    }
-#endif
 
     /* Check if cartridge type is supported, and set MBC type. */
     {

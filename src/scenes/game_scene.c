@@ -1784,17 +1784,9 @@ static void gb_error(gb_s* gb, const enum gb_error_e gb_err, const uint16_t val)
             gb->cpu_reg.pc - 1, gb->cpu_reg.sp
         );
     }
-    else if (gb_err == GB_INVALID_READ)
+    else if (gb_err == GB_INVALID_READ || gb_err == GB_INVALID_WRITE)
     {
-#if 0
-        playdate->system->logToConsole("Invalid read: addr %04x", val);
-#endif
-    }
-    else if (gb_err == GB_INVALID_WRITE)
-    {
-#if 0
-        playdate->system->logToConsole("Invalid write: addr %04x", val);
-#endif
+        // non-fatal: games legitimately poke unmapped addresses
     }
     else
     {

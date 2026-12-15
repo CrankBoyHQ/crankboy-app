@@ -131,13 +131,6 @@ __space bool errdiff_dither(
     float b = vb * 0.5f + hb;
     float c = vc * 0.5f + hc;
 
-#if 0
-    printf("l=%f, v=%f, h=%f\n", l, v, h);
-    printf("[v] l->%f, v->%f, h->%f\n", va + vb*l + vc*l*l, va + vb*v + vc*v*v, va + vb*h + vc*h*h);
-    printf("[h] l->%f, v->%f, h->%f\n", ha + hb*l + hc*l*l, ha + hb*v + hc*v*v, ha + hb*h + hc*h*h);
-    printf("l->%f, v->%f, h->%f\n", a + b*l + c*l*l, a + b*v + c*v*v, a + b*h + c*h*h);
-#endif
-
     fw32_t fwa = a * FW_ONE;
     fw32_t fwb = b * FW_ONE;
     fw32_t fwc = c * FW_ONE;
