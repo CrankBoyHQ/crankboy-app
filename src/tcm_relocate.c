@@ -17,7 +17,7 @@
 #include <string.h>
 
 // Offset of the relocated draw cluster (0 = run from flash).
-// Set by tcm_relocate on RevA; always 0 elsewhere.
+// Set by tcm_relocate when a cluster is relocated; 0 = run from flash.
 intptr_t pgb_draw_reloc_offset = 0;
 // Same for the rare and HLE clusters.
 intptr_t pgb_rare_reloc_offset = 0;
@@ -26,7 +26,7 @@ intptr_t pgb_hle_reloc_offset = 0;
 intptr_t pgb_apu_write_reloc_offset = 0;
 intptr_t pgb_apu_sample_gen_reloc_offset = 0;
 
-#if ITCM_CORE
+#ifdef TARGET_PLAYDATE
 // Re-entry guards; 0 = running from flash. core_itcm_offset/_batch are the
 // runtime deltas consumed by the emulator core (see peanut_gb.h).
 static void* core_itcm_reloc = NULL;
@@ -647,6 +647,11 @@ void tcm_deinit(void)
 }
 
 #else
+
+// Relocation offsets exist on every target; 0 = run from flash (simulator).
+intptr_t core_itcm_offset = 0;
+intptr_t core_itcm_offset_batch = 0;
+intptr_t core_itcm_offset_cb = 0;
 
 void tcm_relocate(bool cgb)
 {

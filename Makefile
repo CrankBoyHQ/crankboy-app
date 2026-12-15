@@ -117,12 +117,11 @@ UINCDIR += libs/pdkeyboard
 # (device-only flags)
 
 # Note: if there are unexplained crashes, try disabling these.
-# DTCM_ALLOC: allow allocating variables in DTCM at the low-address end of the region reserved for the stack.
-# ITCM_CORE (requires DTCM_ALLOC, and special link_map.ld): run core interpreter from ITCM.
-# Note: DTCM only active on Rev A regardless.
+# DTCM_ALLOC: enable DTCM variable pool + TCM relocation.
+#   Runtime off-switch: TCM Mode preference.
 # DTCM_DEBUG: set >0 to verify DTCM canary on every allocation (slow, debug only).
 # -fstack-usage: Add this to measure the stack usage (only for debugging)
-UDEFS += -DDTCM_ALLOC -DITCM_CORE -DDTCM_DEBUG=0 -DLZ4_MEMORY_USAGE=12 -falign-loops=32 -fprefetch-loop-arrays
+UDEFS += -DDTCM_ALLOC -DDTCM_DEBUG=0 -DLZ4_MEMORY_USAGE=12 -falign-loops=32 -fprefetch-loop-arrays
 
 # flags applied to simulator only
 SIMULATOR_FLAGS +=

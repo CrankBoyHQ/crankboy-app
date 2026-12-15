@@ -1671,11 +1671,7 @@ __core_section("interp") static unsigned $(__gb_run_instruction)(gb_s* gb)
     /* Rebase offset for the computed-goto handler table. Label addresses are
      * link-time flash addresses; the core cluster may run from a DTCM copy,
      * so every dispatch adds this offset (0 when running from flash). */
-#if ITCM_CORE
     const intptr_t itcm_off = core_itcm_offset;
-#else
-    const intptr_t itcm_off = 0;
-#endif
 
     NEXT_DISPATCH();
 

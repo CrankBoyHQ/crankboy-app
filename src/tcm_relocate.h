@@ -11,25 +11,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#if ITCM_CORE
 extern intptr_t core_itcm_offset;
 extern intptr_t core_itcm_offset_batch;
 extern intptr_t core_itcm_offset_cb;
-#endif
 
 // Resolve a core batch block function pointer through its relocation offset
-// (0 = flash copy, correct). Plain passthrough when ITCM_CORE is disabled.
-#if ITCM_CORE
+// (0 = flash copy, correct -- always 0 on simulator).
 static inline void* tcm_core_fn_batch(void* fn)
 {
     return (void*)((uintptr_t)fn + core_itcm_offset_batch);
 }
-#else
-static inline void* tcm_core_fn_batch(void* fn)
-{
-    return fn;
-}
-#endif
 
 // Relocate core + satellite clusters into TCM (called on boot and resume).
 void tcm_relocate(bool cgb);

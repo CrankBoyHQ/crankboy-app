@@ -18,16 +18,12 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#if defined(TARGET_PLAYDATE) && !defined(TARGET_SIMULATOR) && !defined(TARGET_DEVICE)
-#define TARGET_DEVICE 1
-#endif
-
-#if defined(TARGET_SIMULATOR)
+#ifdef TARGET_SIMULATOR
 #include <pthread.h>
 extern pthread_mutex_t audio_mutex;
 #endif
 
-#if !defined(TARGET_DEVICE) && defined(DTCM_ALLOC)
+#ifdef TARGET_SIMULATOR
 #undef DTCM_ALLOC
 #endif
 
@@ -288,14 +284,9 @@ const char* CB_get_forwarded_path(const char* path);
 #ifdef TARGET_SIMULATOR
 #define __shell
 #else
-#ifdef ITCM_CORE
 #define __shell                                                                               \
     __attribute__((long_call)) __attribute__((noinline)) __attribute__((section(".text.cb"))) \
     __attribute__((optimize("Os")))
-#else
-#define __shell \
-    __attribute__((noinline)) __attribute__((section(".text.cb"))) __attribute__((optimize("Os")))
-#endif
 #endif
 
 // don't exceed 60 fps

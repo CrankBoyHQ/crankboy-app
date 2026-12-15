@@ -2937,7 +2937,7 @@ static OptionsMenuEntry* build_misc(SectionDef* def, CB_SettingsScene* scene, in
         section[i].max_value = 3;
     }
 
-#if defined(ITCM_CORE) && defined(DTCM_ALLOC)
+#ifdef DTCM_ALLOC
     // itcm accel
     if (itcm_base_desc == NULL)
     {

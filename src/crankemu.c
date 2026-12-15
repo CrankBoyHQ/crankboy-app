@@ -14,7 +14,7 @@
 
 // -- frontend callbacks (shared by every loaded core) --
 
-#if defined(DTCM_ALLOC) && defined(TARGET_PLAYDATE)
+#ifdef DTCM_ALLOC
 static bool cb_emucore_dtcm_probed = false;
 
 // pause/lock period: handouts expired, region belongs to the system
@@ -52,7 +52,7 @@ static void cb_emucore_dtcm_revoke(const void* dirt)
 // grow into it.
 static void* ce_fe_alloc_dtcm(size_t size, size_t alignment)
 {
-#if defined(DTCM_ALLOC) && defined(TARGET_PLAYDATE)
+#ifdef DTCM_ALLOC
     if (preferences_tcm_mode != 0 && !cb_emucore_dtcm_paused && !cb_emucore_dtcm_denied())
     {
         if (!cb_emucore_dtcm_probed)
@@ -90,7 +90,7 @@ static void* ce_fe_alloc_dtcm(size_t size, size_t alignment)
 // discovers what the OS left clean.
 void CB_emucore_dtcm_release_pockets(void)
 {
-#if defined(DTCM_ALLOC) && defined(TARGET_PLAYDATE)
+#ifdef DTCM_ALLOC
     if (!cb_emucore_dtcm_probed)
         return;
     const void* dirt = dtcm_pockets_unused_dirt();
@@ -105,7 +105,7 @@ void CB_emucore_dtcm_release_pockets(void)
 // unload: also reset the pause period
 static void cb_emucore_dtcm_release(void)
 {
-#if defined(DTCM_ALLOC) && defined(TARGET_PLAYDATE)
+#ifdef DTCM_ALLOC
     CB_emucore_dtcm_release_pockets();
     cb_emucore_dtcm_paused = false;
 #endif
@@ -115,14 +115,14 @@ static void cb_emucore_dtcm_release(void)
 
 void CB_emucore_dtcm_pause(void)
 {
-#if defined(DTCM_ALLOC) && defined(TARGET_PLAYDATE)
+#ifdef DTCM_ALLOC
     cb_emucore_dtcm_paused = true;
 #endif
 }
 
 bool CB_emucore_dtcm_is_paused(void)
 {
-#if defined(DTCM_ALLOC) && defined(TARGET_PLAYDATE)
+#ifdef DTCM_ALLOC
     return cb_emucore_dtcm_paused;
 #else
     return false;
@@ -132,7 +132,7 @@ bool CB_emucore_dtcm_is_paused(void)
 // handouts allocatable again; the next alloc re-probes
 void CB_emucore_dtcm_resume(void)
 {
-#if defined(DTCM_ALLOC) && defined(TARGET_PLAYDATE)
+#ifdef DTCM_ALLOC
     cb_emucore_dtcm_paused = false;
 #endif
 }

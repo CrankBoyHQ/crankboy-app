@@ -394,7 +394,6 @@ extern volatile int g_trace_frames_remaining;
 #define __core_cgb
 #define __core_cgb_section(x)
 #else
-#ifdef ITCM_CORE
 #define __core_dmg                                                        \
     __attribute__((optimize("Os"))) __attribute__((section(".itcm.dmg"))) \
     __attribute__((short_call))
@@ -407,12 +406,6 @@ extern volatile int g_trace_frames_remaining;
 #define __core_cgb_section(x)                                                \
     __attribute__((optimize("Os"))) __attribute__((section(".itcm.cgb." x))) \
     __attribute__((short_call))
-#else
-#define __core_dmg __attribute__((optimize("Os"))) __attribute__((section(".text.itcm.dmg.")))
-#define __core_dmg_section(x) __core_dmg
-#define __core_cgb __attribute__((optimize("Os"))) __attribute__((section(".text.itcm.cgb.")))
-#define __core_cgb_section(x) __core_cgb
-#endif
 #endif
 
 // Draw cluster: dedicated sections so it can be relocated into the main
@@ -466,14 +459,12 @@ extern intptr_t pgb_hle_reloc_offset;
 extern intptr_t pgb_apu_write_reloc_offset;
 extern intptr_t pgb_apu_sample_gen_reloc_offset;
 
-#if ITCM_CORE
-// 0 = run from flash; else DTCM relocation delta.
+// 0 = run from flash; else DTCM relocation delta (always 0 on simulator).
 // core_itcm_offset: interp block (hot: read/write helpers + interpreter).
 // core_itcm_offset_batch: batch block (batch-level: step_cpu, run_frame).
 extern intptr_t core_itcm_offset;
 extern intptr_t core_itcm_offset_batch;
 extern intptr_t core_itcm_offset_cb;
-#endif
 
 // Call a draw-cluster function from core code through the relocation offset.
 #define DRAW_CALL(fn, gb_) ((void (*)(gb_s*))((char*)(fn) + pgb_draw_reloc_offset))(gb_)
@@ -497,17 +488,9 @@ extern intptr_t core_itcm_offset_cb;
  * Call core functions through the core relocation offset instead (0 = flash
  * copy, also correct). Never mark the small core read/write helpers
  * long_call: that would slow every interpreter memory op. */
-#if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
 #define CORE_CALL_PTR(fn) ((char*)(void*)(fn) + core_itcm_offset)
-#else
-#define CORE_CALL_PTR(fn) ((char*)(void*)(fn))
-#endif
 #define CORE_CALL_READ(fn, gb_, a_) ((u8 (*)(gb_s*, u16))CORE_CALL_PTR(fn))(gb_, a_)
-#if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
 #define CORE_CALL_PTR_BATCH(fn) ((char*)(void*)(fn) + core_itcm_offset_batch)
-#else
-#define CORE_CALL_PTR_BATCH(fn) ((char*)(void*)(fn))
-#endif
 #define CORE_CALL_READ32_BATCH(fn, gb_, a_) \
     ((uint32_t (*)(gb_s*, u16))CORE_CALL_PTR_BATCH(fn))(gb_, a_)
 #define CORE_CALL_FETCH16(fn, gb_) ((u16 (*)(gb_s*))CORE_CALL_PTR(fn))(gb_)
@@ -517,11 +500,7 @@ extern intptr_t core_itcm_offset_cb;
     ((void (*)(gb_s*, u16, uint8_t))CORE_CALL_PTR(fn))(gb_, a_, v_)
 
 /* The CB interpreter cluster (0xCB prefix) relocates independently. */
-#if defined(ITCM_CORE) && !defined(TARGET_SIMULATOR)
 #define CORE_CALL_PTR_CB(fn) ((char*)(void*)(fn) + core_itcm_offset_cb)
-#else
-#define CORE_CALL_PTR_CB(fn) ((char*)(void*)(fn))
-#endif
 #define CORE_CALL_EXECUTE_CB(fn, gb_) ((uint8_t (*)(gb_s*))CORE_CALL_PTR_CB(fn))(gb_)
 
 /* B block -> A block calls: same relocation principle. */
