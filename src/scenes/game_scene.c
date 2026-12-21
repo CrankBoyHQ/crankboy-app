@@ -78,9 +78,8 @@ static uint32_t fps_pd_ticks;
 static uint32_t fps_pd_window_ms;
 static float fps_pd_value = 60.0f;
 
-/* Frames to ignore further resync requests after handling one, so a single
- * reset is guaranteed time to refill the ring before another can trigger.
- * Breaks reset -> starve -> reset oscillation (e.g. after sleep/resume). */
+/* Only rate-limits resets while underruns persist. */
+#define AUDIO_RESYNC_COOLDOWN 2
 static int s_resync_cooldown = 0;
 
 /* A healthy backlog drains in 1-3 ticks. */
@@ -147,6 +146,24 @@ static void generate_audio_chunk(CB_GameScene* gameScene, int samples_to_generat
     atomic_fetch_add(&g_audio_sync_buffer.write_pos, samples_to_generate);
 }
 
+/* The callback must not see the ring between reset and refill. */
+static void audio_resync_fill(CB_GameScene* gameScene, uint32_t lead_samples)
+{
+    CB_GameScene* scene = audioGameScene;
+    audioGameScene = NULL;
+    __sync_synchronize();
+
+#ifndef TARGET_SIMULATOR
+    unsigned start_ms = playdate->system->getCurrentTimeMilliseconds();
+    while (audio_inflight > 0 && playdate->system->getCurrentTimeMilliseconds() - start_ms < 2)
+        ;
+#endif
+
+    CB_reset_audio_sync_state();
+    generate_audio_chunk(gameScene, lead_samples);
+    audioGameScene = scene;
+}
+
 static void tick_audio_sync(CB_GameScene* gameScene)
 {
     if (!gameScene || gameScene->audioLocked)
@@ -157,44 +174,41 @@ static void tick_audio_sync(CB_GameScene* gameScene)
         return;
     }
 
-    // Underrun reported by the audio callback: underrun silence counts as
-    // played time in the lead accounting, so without a rebaseline the
-    // generator believes it is ahead while the ring starves (wedge).
-    // Reset positions + baseline, then fall through and regenerate a
-    // full lead immediately. Cooldown ensures one reset completes its
-    // refill before another can trigger.
-    if (g_audio_resync_requested)
-    {
-        g_audio_resync_requested = 0;
-        if (s_resync_cooldown <= 0)
-        {
-            CB_reset_audio_sync_state();
-            s_resync_cooldown = 10;
-        }
-    }
-    if (s_resync_cooldown > 0)
-        s_resync_cooldown--;
+    /* Audio kept ahead of playback: 4 frames keeps music glitch-free
+     * (Buffered), 2 favors latency (Low). */
+    uint32_t target_lead_samples = (preferences_audio_latency == 1 ? 4 : 2) * (44100 / 60);
 
     // APU write-event batch overflowed: the batch has holes, replaying it
     // would corrupt audio. Drop the batch and re-sync the wave image via
     // audio_reset_replay_state, but keep the ring. The queued frames hold
     // generated, valid audio, and wiping them caused voice-sample silence gaps.
     if (audio_take_replay_overflow())
+    {
+        playdate->system->logToConsole("audio replay overflow: batch dropped");
         audio_reset_replay_state(&gameScene->context->gb->audio);
+    }
+
+    // Underrun silence counts as played time.
+    if (g_audio_resync_requested)
+    {
+        g_audio_resync_requested = 0;
+        if (s_resync_cooldown <= 0)
+        {
+            audio_resync_fill(gameScene, target_lead_samples);
+            s_resync_cooldown = AUDIO_RESYNC_COOLDOWN;
+        }
+    }
+    if (s_resync_cooldown > 0)
+        s_resync_cooldown--;
 
     uint32_t samples_played = playdate->sound->getCurrentTime();
     uint32_t samples_generated = atomic_load(&g_samples_generated_total);
 
-    /* Target lead: Buffered keeps 4 frames (glitch-free music); Low trades
-     * jitter tolerance for latency (2 frames, ~33 ms). Worst case in Low is
-     * an occasional underrun -> existing resync, instead of constant delay. */
-    uint32_t target_lead_samples = (preferences_audio_latency == 1 ? 4 : 2) * (44100 / 60);
-    uint32_t target_sample_count = samples_played + target_lead_samples;
-
-    int samples_to_generate = 0;
-    if (target_sample_count > samples_generated)
+    // Signed: the audio clock wraps.
+    int samples_to_generate = (int)(samples_played + target_lead_samples - samples_generated);
+    if (samples_to_generate < 0)
     {
-        samples_to_generate = target_sample_count - samples_generated;
+        samples_to_generate = 0;
     }
 
     int max_gen_this_frame = MAX_AUDIO_SAMPLES_PER_CHUNK;
@@ -208,7 +222,7 @@ static void tick_audio_sync(CB_GameScene* gameScene)
      * one persists, allow extra lead (Buffered mode only) so 30fps produce
      * ticks (2 frames = 1476 samples) still self-drain; the pause-throttle
      * in CB_GameScene_update bounds the backlog itself. Low latency mode
-     * keeps the plain 4-frame lead. */
+     * keeps its plain lead. */
     int pending_frames = audio_replay_pending_frames();
     if (pending_frames > 4 && preferences_audio_latency == 1)
     {
@@ -255,14 +269,9 @@ __section__(".rare") static void audio_throttle_recover(CB_GameScene* gameScene)
         );
     }
 
-    // Keep the callback out of the ring while it is reset.
-    audioGameScene = NULL;
-    __sync_synchronize();
     audio_reset_replay_state(&gameScene->context->gb->audio);
-    CB_reset_audio_sync_state();
-    generate_audio_chunk(gameScene, MAX_AUDIO_SAMPLES_PER_CHUNK);
+    audio_resync_fill(gameScene, MAX_AUDIO_SAMPLES_PER_CHUNK);
     s_resync_cooldown = 10;
-    audioGameScene = gameScene;
     s_throttle_streak = 0;
 }
 

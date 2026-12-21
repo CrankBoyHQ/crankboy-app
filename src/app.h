@@ -38,7 +38,7 @@ extern pthread_mutex_t audio_mutex;
 
 /* Set by audio_callback on underrun; consumed by tick_audio_sync on the
  * main thread to rebaseline the audio lead accounting (which otherwise
- * wedges: underrun silence counts as played time, so the generator
+ * stalls: underrun silence counts as played time, so the generator
  * believes it is ahead while the ring starves). */
 extern volatile int g_audio_resync_requested;
 

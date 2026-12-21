@@ -24,11 +24,10 @@
 
 /* Per-frame APU register write events for cycle-accurate replay.
  * File-static in main RAM (gb_s is DTCM-resident); transient, never
- * serialized. The pause-throttle bounds the backlog to ~8 frames (buffered)
- * and the heaviest observed CGB voice streaming peaks ~100 writes/frame, so
- * 1024 (8 frames x 128/frame) is adequate headroom. Overflow, if it ever
+ * serialized. The pause-throttle bounds the backlog to ~10 frames (buffered)
+ * and voice streaming peaks ~100 writes/frame. Overflow, if it ever
  * happens, is a recoverable skip (the ring is kept), not silence. */
-#define APU_EVENT_CAP 1024
+#define APU_EVENT_CAP 2048
 typedef struct
 {
     uint32_t apu_count;
@@ -2094,13 +2093,14 @@ __apu_sample_gen static int audio_callback_render(
         uint32_t read_pos = atomic_load(&g_audio_sync_buffer.read_pos);
         uint32_t write_pos = atomic_load(&g_audio_sync_buffer.write_pos);
         uint32_t samples_available = write_pos - read_pos;
+        uint32_t samples_to_copy =
+            samples_available < (uint32_t)len ? samples_available : (uint32_t)len;
 
-        if (samples_available < len)
+        if (samples_to_copy < (uint32_t)len)
         {
-            /* Underrun: do NOT advance read_pos past unwritten samples.
-             * Request a main-thread rebaseline (underrun silence counts as
-             * played time and would wedge the lead accounting). Rate-limit
-             * the log: console spam makes the underrun worse. */
+            /* Underrun: request a main-thread rebaseline (underrun silence
+             * counts as played time and would stall the lead accounting).
+             * Rate-limit the log: console spam makes the underrun worse. */
             static unsigned s_underrun_count = 0;
             s_underrun_count++;
             if (s_underrun_count == 1 || s_underrun_count % 60 == 0)
@@ -2111,21 +2111,30 @@ __apu_sample_gen static int audio_callback_render(
                 );
             }
             g_audio_resync_requested = 1;
-            clear_audio_buffers(left, right, len);
         }
-        else
-        {
-            for (int i = 0; i < len; ++i)
-            {
-                uint32_t current_pos = (read_pos + i) & AUDIO_RING_BUFFER_MASK;
-                left[i] = g_audio_sync_buffer.left[current_pos];
-                if (left != right)
-                {
-                    right[i] = g_audio_sync_buffer.right[current_pos];
-                }
-            }
 
-            atomic_store(&g_audio_sync_buffer.read_pos, read_pos + len);
+        for (uint32_t i = 0; i < samples_to_copy; ++i)
+        {
+            uint32_t current_pos = (read_pos + i) & AUDIO_RING_BUFFER_MASK;
+            left[i] = g_audio_sync_buffer.left[current_pos];
+            if (left != right)
+            {
+                right[i] = g_audio_sync_buffer.right[current_pos];
+            }
+        }
+
+        for (int i = (int)samples_to_copy; i < len; ++i)
+        {
+            left[i] = 0;
+            if (left != right)
+            {
+                right[i] = 0;
+            }
+        }
+
+        if (samples_to_copy)
+        {
+            atomic_store(&g_audio_sync_buffer.read_pos, read_pos + samples_to_copy);
         }
     }
     else
