@@ -364,3 +364,5 @@
 "setdsc_framerate_cgb_override_catalog" = "CGB専用ゲームのフレームレートは別々に設定します。\n\nCGB・フレームレートで設定してください。";
 "setdsc_frame_blending" = "連続の2フレームをディザリングでまぜてゲームボーイの点滅の透明効果を再現します。";
 "setdsc_frame_blending_30fps_only" = "連続の2フレームをディザリングでまぜてゲームボーイの点滅の透明効果を再現します。\n\n30FPSのみに必要です。";
+"setdsc_lcd_ghosting" = "DMG画面の遅い応答速度を再現して、100ms以上のモーションににじみが生じます。\n\nDMGモードのみ使用可能。";
+"setdsc_dither" = "1ビット画面で4色グラフィックの表し方を設定します。\n\nL: 明るいところに対するバイアス\n\nD: 暗いところに対するバイアス";
