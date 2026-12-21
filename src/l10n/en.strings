@@ -85,6 +85,7 @@
 "setopt_frame_blending" = "Frame Blending";
 "setopt_lcd_ghosting" = "LCD Ghosting";
 "setopt_dither" = "Dither";
+"setopt_squish_pattern" = "Squish Pattern";
 "setopt_first_scaling_line" = "First Scaling Line";
 "setopt_line_offset" = "Line Offset";
 "setopt_stabilization" = "Stabilization";
@@ -160,10 +161,14 @@
 "setdsc_frame_blending_30fps_only" = "Blends two consecutive frames with dithering to reproduce the Game Boy's flicker-based transparency effects.\n\nOnly needed at 30FPS.";
 "setdsc_lcd_ghosting" = "Mimics the DMG LCD's slow pixel response, smearing motion over 100 ms.\n\nOnly available in DMG Mode.";
 "setdsc_dither" = "How to represent 4-color graphics on a 1-bit display.\n\nL: bias toward light\n\nD: bias toward dark";
-"setdsc_first_scaling_line" = "Due to the 3:5 ratio between the GB's and Playdate's resolutions, 1 in every 3 scanlines must be vertically squished.\n\nOff skips the squish: 2x picture, 24 scanlines cut (see Line Offset).\n\nIf text is uneven, try adjusting this.";
-"setdsc_line_offset" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\n0 keeps the top, 24 keeps the bottom.\n\nPreview available in game.";
-"setdsc_line_offset_game" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\n0 keeps the top, 24 keeps the bottom.\n\nPress Ⓐ to preview.";
-"setdsc_line_offset_inactive" = "Chooses which 120 of the 144 scanlines are shown at 2x.\n\nOnly used when First Scaling Line is Off.";
+"setdsc_first_scaling_line" = "Due to the ratio between the GB's and Playdate's resolutions, 1 in every 3 scanlines must be vertically squished.\n\nChoose which line is squished.\n\nIf text is uneven, try adjusting this.";
+"setdsc_first_scaling_line_47" = "Due to the ratio between the GB's and Playdate's resolutions, 1 in every 4 scanlines must be vertically squished.\n\nChoose which line is squished.\n\nIf text is uneven, try adjusting this.";
+"setdsc_picture_squish" = "How the 144 GB scanlines fit the Playdate's 240 rows.\n\nOff\n2x picture, 24 scanlines off screen.\n\n3:5\n1 in 3 scanlines squished, none off screen.\n\n4:7\n1 in 4 squished, 6 off screen.";
+"setdsc_line_offset" = "Chooses which 120 of the 144 scanlines are shown.\n\n0 is centered: negative keeps more of the top, positive more of the bottom.\n\nPreview available in game.";
+"setdsc_line_offset_game" = "Chooses which 120 of the 144 scanlines are shown.\n\n0 is centered: negative keeps more of the top, positive more of the bottom.\n\nPress Ⓐ to preview.";
+"setdsc_line_offset_inactive" = "Chooses which scanlines are kept when scanlines must be cut.\n\nOnly used when Squish Pattern is Off or 4:7.";
+"setdsc_line_offset_47" = "Chooses which 138 of the 144 scanlines are shown.\n\n0 is centered: negative keeps more of the top, positive more of the bottom.";
+"setdsc_line_offset_47_game" = "Chooses which 138 of the 144 scanlines are shown.\n\n0 is centered: negative keeps more of the top, positive more of the bottom.\n\nPress Ⓐ to preview.";
 "game_offset_osd" = "Offset";
 "setdsc_stabilization" = "Stabilizes scaling artifacts by making them scroll with the camera.\n\nThis prevents textures from shimmering, but may reduce performance slightly in scroll-heavy games.\n\nWorks best with Dither set to \"Staggered\".";
 "setdsc_crank" = "Start/Select mode.\n\nTurn the crank back to press Select.\n\nTurn forward to press Start.\n\nSee 'Down' for crank-down action.";
@@ -587,6 +592,7 @@
 "setval_1" = "1";
 "setval_2" = "2";
 "setval_3" = "3";
+"setval_4" = "4";
 "setval_gamma_0_6" = "0.6";
 "setval_gamma_0_7" = "0.7";
 "setval_gamma_0_8" = "0.8";

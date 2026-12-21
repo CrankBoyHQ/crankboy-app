@@ -44,6 +44,8 @@ static ScriptData* on_begin(gb_s* gb, char* header_name)
 {
     lock_pref(dither_line);
     lock_pref(picture_offset);
+    lock_pref(picture_offset_47);
+    lock_pref(picture_squish);
 
     ScriptData* data = allocz(ScriptData);
     data->org_selector_y = -1;

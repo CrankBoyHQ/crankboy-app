@@ -5522,8 +5522,7 @@ __shell void update_fb_dirty_lines(
     int fb_y_playdate_current_bottom = CB_LCD_Y + CB_LCD_HEIGHT;
     const unsigned scaling = game_picture_scaling ? game_picture_scaling : 0x1000;
 
-    // dither_line 1..3 = squished line 1..3 from group top; scale_index starts at value-1
-    int scale_index = preferences_dither_line ? preferences_dither_line - 1 : 0;
+    int scale_index = preferences_dither_line;
     if (preferences_dither_stable)
         scale_index += 256 - scy;
     scale_index %= scaling;
@@ -5555,7 +5554,11 @@ __shell void update_fb_dirty_lines(
 
         if (current_line_pd_top_y < 0)
         {
-            break;
+            // 2-row line straddling the top edge: keep its lower row
+            if (current_line_pd_top_y != -1 || row_height_on_playdate != 2)
+                break;
+            current_line_pd_top_y = 0;
+            row_height_on_playdate = 1;
         }
 
         uint32_t* restrict gb_line_data32 = (uint32_t*)&lcd[y_gb * LCD_WIDTH_PACKED];

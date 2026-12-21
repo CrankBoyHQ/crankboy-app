@@ -22,19 +22,23 @@ PREF(headphone_audio, 1)
 PREF(high_pass_filter, 1)
 
 /* --- display ---
- *  framerate:       0=30FPS, 1=50FPS, 2=60FPS
- *  blend_frames:    0=Off, 1=On
- *  dither_pattern:  0=Staggered, 1=Grid, 2=Staggered (L), 3=Grid (L), 4=Staggered (D), 5=Grid (D)
- *  dither_line:     0=Off (2x picture, no squished line), 1..3 = squished line 1..3 (from top)
- *  picture_offset:  0..24, which 120 GB lines are shown when dither_line is Off
- *  dither_stable:   0=Off, 1=On
- *  ghosting:        0=Off, 1=On (DMG only)
+ *  framerate:        0=30FPS, 1=50FPS, 2=60FPS
+ *  blend_frames:     0=Off, 1=On
+ *  dither_pattern:   0=Staggered, 1=Grid, 2=Staggered (L), 3=Grid (L), 4=Staggered (D), 5=Grid (D)
+ *  picture_squish:    0=Off (2x), 1=3:5, 2=4:7
+ *  dither_line:       0..2 = squished line 1..3 (from top) at 3:5; 0..3 at 4:7
+ *  picture_offset:    0..24, top-crop of the 120-line 2x window (12 = centered)
+ *  picture_offset_47: 0..6, top-crop of the 138-line 4:7 window (3 = centered)
+ *  dither_stable:     0=Off, 1=On
+ *  ghosting:          0=Off, 1=On (DMG only)
  */
 PREF(framerate, 1)
 PREF(blend_frames, 0)
 PREF(dither_pattern, 0)
-PREF(dither_line, 3)
-PREF(picture_offset, 0)
+PREF(picture_squish, 1)
+PREF(dither_line, 2)
+PREF(picture_offset, 12)
+PREF(picture_offset_47, 3)
 PREF(dither_stable, 1)
 PREF(ghosting, 0)
 

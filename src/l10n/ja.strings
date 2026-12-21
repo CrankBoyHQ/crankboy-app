@@ -236,6 +236,7 @@
 "setopt_show_fps" = "FPS表示";
 "setopt_sort" = "並べ替え";
 "setopt_sound" = "サウンド";
+"setopt_squish_pattern" = "ｽｹｰﾘﾝｸﾞ方式";
 "setopt_stabilization" = "画面揺れ補正";
 "setopt_tcm_mode" = "TCMモード";
 "setopt_title_display" = "タイトル表示";

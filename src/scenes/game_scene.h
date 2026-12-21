@@ -214,7 +214,7 @@ void reconfigure_audio_source(CB_GameScene* gameScene);
 unsigned get_save_state_timestamp(CB_GameScene* gameScene, unsigned slot);
 bool load_state_thumbnail(CB_GameScene* gameScene, unsigned slot, uint8_t* out);
 
-void CB_GameScene_render_offset_preview(CB_GameScene* gameScene, unsigned offset);
+void CB_GameScene_render_offset_preview(CB_GameScene* gameScene);
 
 struct CB_Game;
 void show_game_script_info(const char* rompath, const char* name_short);

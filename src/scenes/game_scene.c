@@ -1264,12 +1264,19 @@ static void CB_GameScene_reset_screen_defaults(void)
 {
     game_picture_x_offset = CB_LCD_X;
 
-    if (preferences_dither_line == 0)
+    if (preferences_picture_squish == 0)
     {
         // 2x window: offset picks which 120 GB lines are visible
         game_picture_scaling = 0;
         game_picture_y_top = CB_MIN(preferences_picture_offset, 24);
         game_picture_y_bottom = game_picture_y_top + 120;
+    }
+    else if (preferences_picture_squish == 2)
+    {
+        // 138 lines overflow by 1-2 rows, trimmed at the top by the renderer
+        game_picture_scaling = 4;
+        game_picture_y_top = CB_MIN(preferences_picture_offset_47, 6);
+        game_picture_y_bottom = game_picture_y_top + 138;
     }
     else
     {
@@ -1343,7 +1350,7 @@ void CB_GameScene_apply_settings(CB_GameScene* gameScene)
 
     // scripts that manage the display lock these settings and own the picture
     // bounds; for every other script (and no script) apply the user's layout
-    if (!(prefs_locked_by_script & PREFBIT_dither_line))
+    if (!(prefs_locked_by_script & (PREFBIT_dither_line | PREFBIT_picture_squish)))
         CB_GameScene_reset_screen_defaults();
 
     generate_dither_luts();
@@ -4372,7 +4379,7 @@ __section__(".rare") bool load_state_thumbnail_(
 }
 
 // settings Line Offset peek: real picture path, temporary window
-void CB_GameScene_render_offset_preview(CB_GameScene* gameScene, unsigned offset)
+void CB_GameScene_render_offset_preview(CB_GameScene* gameScene)
 {
     CB_GameSceneContext* context = gameScene->context;
     if (!context->gb_initialized)
@@ -4381,10 +4388,10 @@ void CB_GameScene_render_offset_preview(CB_GameScene* gameScene, unsigned offset
     const unsigned save_scaling = game_picture_scaling;
     const unsigned save_y_top = game_picture_y_top;
     const unsigned save_y_bottom = game_picture_y_bottom;
+    const unsigned save_x_offset = game_picture_x_offset;
+    const LCDColor save_background = game_picture_background_color;
 
-    game_picture_scaling = 0;
-    game_picture_y_top = CB_MIN(offset, 24);
-    game_picture_y_bottom = game_picture_y_top + 120;
+    CB_GameScene_reset_screen_defaults();
 
     playdate->graphics->fillRect(0, 0, LCD_COLUMNS, LCD_ROWS, game_picture_background_color);
 
@@ -4400,6 +4407,8 @@ void CB_GameScene_render_offset_preview(CB_GameScene* gameScene, unsigned offset
     game_picture_scaling = save_scaling;
     game_picture_y_top = save_y_top;
     game_picture_y_bottom = save_y_bottom;
+    game_picture_x_offset = save_x_offset;
+    game_picture_background_color = save_background;
 }
 
 // returns true if successful

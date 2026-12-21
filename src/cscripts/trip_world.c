@@ -34,6 +34,8 @@ static ScriptData* on_begin(gb_s* gb, char* header_name)
     force_pref(crank_undock_button, PREF_BUTTON_NONE);
     lock_pref(dither_line);
     lock_pref(picture_offset);
+    lock_pref(picture_offset_47);
+    lock_pref(picture_squish);
     force_pref(blend_frames, true);
 
     game_picture_background_color = kColorBlack;

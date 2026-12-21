@@ -110,8 +110,10 @@ static int get_game_mode(gb_s* gb, ScriptData* data)
     int game_state = ram_peek(0xC880);
 
     force_pref(overclock, 2);  // means overclock ×4
-    force_pref(dither_line, 1);
+    force_pref(dither_line, 0);
     lock_pref(picture_offset);
+    lock_pref(picture_offset_47);
+    lock_pref(picture_squish);
 
     switch (game_state)
     {
@@ -394,11 +396,11 @@ draw_state_specific:
             break;
 
         int y0 = get_game_scanline_row(
-            game_picture_scaling, preferences_dither_line ? preferences_dither_line - 1 : 0,
+            game_picture_scaling, preferences_dither_line,
             8 - game_picture_y_top
         );
         int y1 = get_game_scanline_row(
-            game_picture_scaling, preferences_dither_line ? preferences_dither_line - 1 : 0,
+            game_picture_scaling, preferences_dither_line,
             17 - game_picture_y_top
         );
 

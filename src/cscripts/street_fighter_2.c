@@ -191,8 +191,10 @@ static ScriptData* on_begin(gb_s* gb, const char* header_name)
     ScriptData* data = allocz(ScriptData);
 
     force_pref(dither_stable, false);
-    force_pref(dither_line, 3);
+    force_pref(dither_line, 2);
     lock_pref(picture_offset);
+    lock_pref(picture_offset_47);
+    lock_pref(picture_squish);
 
     gbScreenRequiresFullRefresh = true;
 

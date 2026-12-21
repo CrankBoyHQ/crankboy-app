@@ -817,6 +817,8 @@ static ScriptData* on_begin(gb_s* gb, char* header_name)
     force_pref(crank_dock_button, PREF_BUTTON_NONE);
     lock_pref(dither_line);
     lock_pref(picture_offset);
+    lock_pref(picture_offset_47);
+    lock_pref(picture_squish);
 
     SET_BREAKPOINTS(0);
 
