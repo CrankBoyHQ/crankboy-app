@@ -83,6 +83,10 @@ static float fps_pd_value = 60.0f;
  * Breaks reset -> starve -> reset oscillation (e.g. after sleep/resume). */
 static int s_resync_cooldown = 0;
 
+/* A healthy backlog drains in 1-3 ticks. */
+#define AUDIO_THROTTLE_MAX_STREAK 8
+static int s_throttle_streak = 0;
+
 void CB_reset_audio_sync_state(void)
 {
     atomic_store(&g_audio_sync_buffer.read_pos, 0);
@@ -234,6 +238,32 @@ static void tick_audio_sync(CB_GameScene* gameScene)
             atomic_fetch_add(&g_samples_generated_total, samples_to_generate);
         }
     }
+}
+
+__section__(".rare") static void audio_throttle_recover(CB_GameScene* gameScene)
+{
+    static unsigned s_recoveries;
+    if (s_recoveries++ % 60 == 0)
+    {
+        playdate->system->logToConsole(
+            "audio throttle stalled: pending %d, lead %d, ring %d (recovery %u)",
+            audio_replay_pending_frames(),
+            (int)(atomic_load(&g_samples_generated_total) - playdate->sound->getCurrentTime()),
+            (int)(atomic_load(&g_audio_sync_buffer.write_pos) -
+                  atomic_load(&g_audio_sync_buffer.read_pos)),
+            s_recoveries
+        );
+    }
+
+    // Keep the callback out of the ring while it is reset.
+    audioGameScene = NULL;
+    __sync_synchronize();
+    audio_reset_replay_state(&gameScene->context->gb->audio);
+    CB_reset_audio_sync_state();
+    generate_audio_chunk(gameScene, MAX_AUDIO_SAMPLES_PER_CHUNK);
+    s_resync_cooldown = 10;
+    audioGameScene = gameScene;
+    s_throttle_streak = 0;
 }
 
 static void CB_GameScene_selector_init(CB_GameScene* gameScene);
@@ -693,12 +723,17 @@ void reconfigure_audio_source(CB_GameScene* gameScene)
 
     bool was_muted = audio_muted;
     gameScene->audioEnabled = (preferences_sound_mode > 0) && playdate->system->getVolume() > 0.00f;
-    audio_muted = !gameScene->audioEnabled;
+    bool now_muted = !gameScene->audioEnabled;
 
-    if (was_muted && !audio_muted && preferences_sound_mode == 2)
+    // Muted ticks still record replay events; drop them before they can
+    // throttle emulation after unmute, while the callback is still muted.
+    if (was_muted != now_muted && preferences_sound_mode == 2)
     {
-        CB_reset_audio_sync_state();
+        audio_reset_replay_state(&gameScene->context->gb->audio);
+        if (!now_muted)
+            CB_reset_audio_sync_state();
     }
+    audio_muted = now_muted;
 
     playdate->system->logToConsole(
         "Reconfiguring audio. Muted: %s, Headphones: %s, Mirroring: %s, New mode: %s",
@@ -2553,11 +2588,23 @@ __section__(".text.tick") __space static void CB_GameScene_update(void* object, 
             preferences_uncap_fps == 0 && gameScene->audioEnabled &&
             audio_replay_pending_frames() > (preferences_audio_latency == 1 ? 8 : 2))
         {
-            skip_frame = true;
-            tick_audio_sync(gameScene);
-            /* Keep the requested refresh rate consistent with the frame path
-             * we skipped (30fps mode keys off next_frames_elapsed == 2). */
-            gameScene->next_frames_elapsed = (eff_fr == 0) ? 2 : 1;
+            if (s_throttle_streak >= AUDIO_THROTTLE_MAX_STREAK)
+            {
+                audio_throttle_recover(gameScene);
+            }
+            else
+            {
+                s_throttle_streak++;
+                skip_frame = true;
+                tick_audio_sync(gameScene);
+                /* Keep the requested refresh rate consistent with the frame path
+                 * we skipped (30fps mode keys off next_frames_elapsed == 2). */
+                gameScene->next_frames_elapsed = (eff_fr == 0) ? 2 : 1;
+            }
+        }
+        else
+        {
+            s_throttle_streak = 0;
         }
 
         if (gameScene->rewind.active && !preferences_rewind_enabled)

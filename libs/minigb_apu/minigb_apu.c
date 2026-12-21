@@ -2342,6 +2342,9 @@ __shell bool audio_take_replay_overflow(void)
 
 __shell int audio_replay_pending_frames(void)
 {
+    // Pending frames are the batch's sentinels, so an empty batch has none.
+    if (s_apu_event_count == 0)
+        s_apu_pending_frames = 0;
     return s_apu_pending_frames;
 }
 
@@ -2704,6 +2707,10 @@ __shell void audio_generate_accurate(
             {
                 full_frame_samples = (int)((uint64_t)end_count * sample_rate / DMG_CLOCK_FREQ_U);
             }
+
+            // Without a sample the span would be held forever.
+            if (full_frame_samples <= start_offset)
+                full_frame_samples = start_offset + 1;
 
             // Remaining samples of this span, clamped to this call's budget.
             int frame_samples = full_frame_samples - start_offset;
