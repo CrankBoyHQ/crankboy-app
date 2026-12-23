@@ -269,7 +269,7 @@ jobs:
         name: Create Nightly Simulator Build (macOS)
         needs: check_for_commits
         if: needs.check_for_commits.outputs.has_new_commits == 'true'
-        runs-on: macos-latest
+        runs-on: macos-26-intel
         steps:
             # Step 1: Check out the repository's code and LFS files.
             - name: Checkout Repository
