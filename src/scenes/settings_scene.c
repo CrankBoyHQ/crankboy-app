@@ -3210,22 +3210,22 @@ static void CB_SettingsScene_update_viewport_preview(CB_SettingsScene* settingsS
 
         if (pushed & kButtonDown)
         {
-            steps++;
+            steps--;
         }
         if (pushed & kButtonUp)
         {
-            steps--;
+            steps++;
         }
 
         int direction = 0;
         PDButtons held = CB_App->buttons_down;
         if (held & kButtonUp)
         {
-            direction = -1;
+            direction = 1;
         }
         else if (held & kButtonDown)
         {
-            direction = 1;
+            direction = -1;
         }
         steps += CB_SettingsScene_scroll_repeat(settingsScene, direction, dt);
 
