@@ -103,6 +103,9 @@ int prefvar_to_index(preference_t* pref);
 // effective display framerate (0=30, 1=50, 2=60), honoring the CGB override.
 int cb_effective_framerate(bool cgb_mode);
 
+// copy the active squish pattern's remembered line into dither_line
+void preferences_sync_dither_line(void);
+
 // stores the given preferences on the heap. Must be free'd.
 void* preferences_store_subset(preferences_bitfield_t subset);
 void preferences_restore_subset(void* stored);
@@ -134,6 +137,6 @@ extern preferences_bitfield_t prefs_locked_by_script;
      PREFBIT_recommended_settings_ignored | PREFBIT_cgb_only_has_prompted)
 
 // preferences that are never saved to disk
-#define PREFBITS_TRANSIENT (0)
+#define PREFBITS_TRANSIENT (PREFBIT_dither_line)
 
 #endif /* preferences_h */

@@ -52,7 +52,7 @@ extern const uint16_t CB_dither_lut_c1[];
 static void update_thumbnail(CB_SettingsScene* settingsScene);
 
 static void viewport_preview_press(struct OptionsMenuEntry* entry, CB_SettingsScene* settingsScene);
-static void squish_pattern_changed(
+static void active_line_changed(
     struct OptionsMenuEntry* entry, CB_SettingsScene* settingsScene, int prev_val
 );
 static void CB_SettingsScene_update_viewport_preview(CB_SettingsScene* settingsScene, float dt);
@@ -1007,6 +1007,9 @@ static const char* const offset_labels_2x[26] = {"-12", "-11", "-10", "-9",  "-8
                                                  "+2",  "+3",  "+4",  "+5",  "+6", "+7", "+8",
                                                  "+9",  "+10", "+11", "+12", NULL};
 static const char* const offset_labels_47[8] = {"-3", "-2", "-1", "0", "+1", "+2", "+3", NULL};
+static const char* const offset_labels_815[18] = {"-8", "-7", "-6", "-5", "-4", "-3",
+                                                  "-2", "-1", "0",  "+1", "+2", "+3",
+                                                  "+4", "+5", "+6", "+7", "+8", NULL};
 const char** settings_scope_labels;
 const char** cgb_prompt_labels;
 const char** display_name_mode_labels;
@@ -1223,18 +1226,23 @@ static void CB_init_settings_labels(void)
     overclock_labels[2] = T(setval_x4);
     overclock_labels[3] = NULL;
 
-    dither_line_labels = cb_malloc(5 * sizeof(const char*));
+    dither_line_labels = cb_malloc(9 * sizeof(const char*));
     dither_line_labels[0] = T(setval_1);
     dither_line_labels[1] = T(setval_2);
     dither_line_labels[2] = T(setval_3);
     dither_line_labels[3] = T(setval_4);
-    dither_line_labels[4] = NULL;
+    dither_line_labels[4] = T(setval_5);
+    dither_line_labels[5] = T(setval_6);
+    dither_line_labels[6] = T(setval_7);
+    dither_line_labels[7] = T(setval_8);
+    dither_line_labels[8] = NULL;
 
-    picture_squish_labels = cb_malloc(4 * sizeof(const char*));
+    picture_squish_labels = cb_malloc(5 * sizeof(const char*));
     picture_squish_labels[0] = T(setval_off);
     picture_squish_labels[1] = "3:5";
     picture_squish_labels[2] = "4:7";
-    picture_squish_labels[3] = NULL;
+    picture_squish_labels[3] = "8:15";
+    picture_squish_labels[4] = NULL;
 
     settings_scope_labels = cb_malloc(3 * sizeof(const char*));
     settings_scope_labels[0] = T(setval_global);
@@ -2318,16 +2326,6 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
         };
     }
 
-    // ghosting
-    section[++i] = (OptionsMenuEntry){
-        .name = T(setopt_lcd_ghosting),
-        .values = off_on_labels,
-        .description = T(setdsc_lcd_ghosting),
-        .pref_var = &preferences_ghosting,
-        .max_value = scene_is_cgb_active(scene) ? 0 : 2,
-        .on_press = NULL,
-    };
-
     section[++i] = (OptionsMenuEntry){
         .name = T(setopt_dither),
         .values = dither_pattern_labels,
@@ -2340,24 +2338,45 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
 
     const bool squish_off = (preferences_picture_squish == 0);
     const bool squish_47 = (preferences_picture_squish == 2);
+    const bool squish_815 = (preferences_picture_squish == 3);
 
     section[++i] = (OptionsMenuEntry){
         .name = T(setopt_squish_pattern),
         .values = picture_squish_labels,
         .description = T(setdsc_picture_squish),
         .pref_var = &preferences_picture_squish,
-        .max_value = 3,
+        .max_value = 4,
         .rebuild_when_changed = 1,
-        .on_change = squish_pattern_changed,
+        .on_change = active_line_changed,
         .on_press = NULL
     };
+
+    const char* scaling_line_desc = T(setdsc_first_scaling_line);
+    preference_t* scaling_line_pref = &preferences_dither_line_35;
+    int scaling_line_max = 3;
+    if (squish_off)
+        scaling_line_max = 0;
+    else if (squish_47)
+    {
+        scaling_line_desc = T(setdsc_first_scaling_line_47);
+        scaling_line_pref = &preferences_dither_line_47;
+        scaling_line_max = 4;
+    }
+    else if (squish_815)
+    {
+        scaling_line_desc = T(setdsc_first_scaling_line_815);
+        scaling_line_pref = &preferences_dither_line_815;
+        scaling_line_max = 8;
+    }
 
     section[++i] = (OptionsMenuEntry){
         .name = T(setopt_first_scaling_line),
         .values = dither_line_labels,
-        .description = squish_47 ? T(setdsc_first_scaling_line_47) : T(setdsc_first_scaling_line),
-        .pref_var = &preferences_dither_line,
-        .max_value = squish_off ? 0 : (squish_47 ? 4 : 3),
+        .description = scaling_line_desc,
+        .pref_var = scaling_line_pref,
+        .max_value = (unsigned)scaling_line_max,
+        .locked = (prefs_locked_by_script & PREFBIT_dither_line) != 0,
+        .on_change = active_line_changed,
         .on_press = NULL
     };
 
@@ -2365,22 +2384,40 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
     const bool preview_available =
         scene->gameScene && scene->gameScene->state == CB_GameSceneStateLoaded;
 
-    const char* line_offset_desc;
+    const char* const* line_offset_values = offset_labels_2x;
+    preference_t* line_offset_pref = &preferences_picture_offset;
+    const char* line_offset_desc = T(setdsc_line_offset_inactive);
+    int line_offset_max = 0;
+
     if (squish_off)
+    {
+        line_offset_max = 25;
         line_offset_desc = preview_available ? T(setdsc_line_offset_game) : T(setdsc_line_offset);
+    }
     else if (squish_47)
+    {
+        line_offset_values = offset_labels_47;
+        line_offset_pref = &preferences_picture_offset_47;
+        line_offset_max = 7;
         line_offset_desc =
             preview_available ? T(setdsc_line_offset_47_game) : T(setdsc_line_offset_47);
-    else
-        line_offset_desc = T(setdsc_line_offset_inactive);
+    }
+    else if (squish_815)
+    {
+        line_offset_values = offset_labels_815;
+        line_offset_pref = &preferences_picture_offset_815;
+        line_offset_max = 17;
+        line_offset_desc =
+            preview_available ? T(setdsc_line_offset_815_game) : T(setdsc_line_offset_815);
+    }
 
     section[++i] = (OptionsMenuEntry){
         .name = T(setopt_line_offset),
-        .values = squish_47 ? offset_labels_47 : offset_labels_2x,
+        .values = line_offset_values,
         .description = line_offset_desc,
-        .pref_var = squish_47 ? &preferences_picture_offset_47 : &preferences_picture_offset,
-        .max_value = squish_off ? 25 : (squish_47 ? 7 : 0),
-        .locked = !squish_off && !squish_47,
+        .pref_var = line_offset_pref,
+        .max_value = (unsigned)line_offset_max,
+        .locked = line_offset_max == 0,
         .on_press = viewport_preview_press
     };
 
@@ -2391,6 +2428,15 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
         .pref_var = &preferences_dither_stable,
         .max_value = 2,
         .on_press = NULL
+    };
+
+    section[++i] = (OptionsMenuEntry){
+        .name = T(setopt_lcd_ghosting),
+        .values = off_on_labels,
+        .description = T(setdsc_lcd_ghosting),
+        .pref_var = &preferences_ghosting,
+        .max_value = scene_is_cgb_active(scene) ? 0 : 2,
+        .on_press = NULL,
     };
 
     CB_ASSERT(i < MAX_SECTION_ENTRIES - 1);
@@ -3156,14 +3202,12 @@ static int CB_SettingsScene_scroll_repeat(CB_SettingsScene* settingsScene, int d
     return steps;
 }
 
-// 4:7 has one more scaling line than 3:5
-static void squish_pattern_changed(
+// pattern or line changed: dither_line follows the active pattern's line
+static void active_line_changed(
     struct OptionsMenuEntry* entry, CB_SettingsScene* settingsScene, int prev_val
 )
 {
-    int max_line = (preferences_picture_squish == 2) ? 3 : 2;
-    if (preferences_dither_line > max_line)
-        preferences_dither_line = max_line;
+    preferences_sync_dither_line();
 }
 
 // needs a running game to preview; value itself cycles via left/right
@@ -3186,9 +3230,15 @@ static void CB_SettingsScene_update_viewport_preview(CB_SettingsScene* settingsS
     CB_GameScene* gameScene = settingsScene->gameScene;
     PDButtons pushed = CB_App->buttons_pressed;
 
-    const bool squish_47 = (preferences_picture_squish == 2);
-    preference_t* offset = squish_47 ? &preferences_picture_offset_47 : &preferences_picture_offset;
-    const int offset_max = squish_47 ? 6 : 24;
+    const int squish = CB_MIN(preferences_picture_squish, 3);
+    // top-crop limit per squish pattern; 3:5 has no preview
+    static const int crop_max[4] = {24, 24, 6, 16};
+    static preference_t* const crop_pref[4] = {
+        &preferences_picture_offset, &preferences_picture_offset, &preferences_picture_offset_47,
+        &preferences_picture_offset_815
+    };
+    preference_t* offset = crop_pref[squish];
+    const int offset_max = crop_max[squish];
 
     bool exit = (pushed & (kButtonA | kButtonB)) != 0;
 

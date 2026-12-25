@@ -1262,24 +1262,34 @@ CB_GameScene* CB_GameScene_new(const char* rom_filename, const char* name_short,
 // a script is disabled mid-session, since scripts set these every frame.
 static void CB_GameScene_reset_screen_defaults(void)
 {
+    preferences_sync_dither_line();
+
     game_picture_x_offset = CB_LCD_X;
 
     if (preferences_picture_squish == 0)
     {
-        // 2x window: offset picks which 120 GB lines are visible
+        // 2x: offset picks which 120 GB lines are visible
         game_picture_scaling = 0;
         game_picture_y_top = CB_MIN(preferences_picture_offset, 24);
         game_picture_y_bottom = game_picture_y_top + 120;
     }
     else if (preferences_picture_squish == 2)
     {
-        // 138 lines overflow by 1-2 rows, trimmed at the top by the renderer
+        // 4:7: 138 lines overflow 1-2 rows, trimmed at the top
         game_picture_scaling = 4;
         game_picture_y_top = CB_MIN(preferences_picture_offset_47, 6);
         game_picture_y_bottom = game_picture_y_top + 138;
     }
+    else if (preferences_picture_squish == 3)
+    {
+        // 8:15: 128 lines fill 240 rows at any scaling line
+        game_picture_scaling = 8;
+        game_picture_y_top = CB_MIN(preferences_picture_offset_815, 16);
+        game_picture_y_bottom = game_picture_y_top + 128;
+    }
     else
     {
+        // 3:5: 144 lines fill 240 rows exactly
         game_picture_scaling = 3;
         game_picture_y_top = 0;
         game_picture_y_bottom = LCD_HEIGHT;

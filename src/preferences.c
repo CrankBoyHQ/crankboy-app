@@ -17,7 +17,8 @@
 
 // v2: dither_line 0=Off, 1..3 = squished line
 // v3: Off moved to picture_squish; dither_line is only the squished line
-static const int pref_version = 3;
+// v4: each squish pattern remembers its own line (dither_line_*)
+static const int pref_version = 4;
 
 #define PREF(x, ...) preference_t preferences_##x;
 #include "prefs.x"
@@ -135,6 +136,9 @@ void preferences_merge_from_disk(const char* filename)
                 --preferences_dither_line;  // v2: 1..3 = squished line 1..3
             }
         }
+
+        if (version < 4)
+            preferences_dither_line_35 = preferences_dither_line;
     }
 
     free_json_data(j);
@@ -215,6 +219,27 @@ int cb_effective_framerate(bool cgb_mode)
     if (cgb_mode && preferences_cgb_framerate != 0)
         return preferences_cgb_framerate - 1;
     return preferences_framerate;
+}
+
+// dither_line mirrors the line remembered for the active squish pattern;
+// skipped while a script forces it
+void preferences_sync_dither_line(void)
+{
+    if (prefs_locked_by_script & PREFBIT_dither_line)
+        return;
+
+    switch (preferences_picture_squish)
+    {
+    case 2:
+        preferences_dither_line = preferences_dither_line_47;
+        break;
+    case 3:
+        preferences_dither_line = preferences_dither_line_815;
+        break;
+    default:
+        preferences_dither_line = preferences_dither_line_35;
+        break;
+    }
 }
 
 int prefvar_to_index(preference_t* pref)

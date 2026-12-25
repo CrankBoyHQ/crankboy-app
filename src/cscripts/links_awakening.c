@@ -66,6 +66,7 @@ static ScriptData* on_begin(gb_s* gb, char* header_name)
     force_pref(dither_line, 0);
     lock_pref(picture_offset);
     lock_pref(picture_offset_47);
+    lock_pref(picture_offset_815);
     lock_pref(picture_squish);
 
     data->is_in_fishing_scene = false;

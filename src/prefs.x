@@ -22,23 +22,29 @@ PREF(headphone_audio, 1)
 PREF(high_pass_filter, 1)
 
 /* --- display ---
- *  framerate:        0=30FPS, 1=50FPS, 2=60FPS
- *  blend_frames:     0=Off, 1=On
- *  dither_pattern:   0=Staggered, 1=Grid, 2=Staggered (L), 3=Grid (L), 4=Staggered (D), 5=Grid (D)
- *  picture_squish:    0=Off (2x), 1=3:5, 2=4:7
- *  dither_line:       0..2 = squished line 1..3 (from top) at 3:5; 0..3 at 4:7
- *  picture_offset:    0..24, top-crop of the 120-line 2x window (12 = centered)
- *  picture_offset_47: 0..6, top-crop of the 138-line 4:7 window (3 = centered)
- *  dither_stable:     0=Off, 1=On
- *  ghosting:          0=Off, 1=On (DMG only)
+ *  framerate:          0=30FPS, 1=50FPS, 2=60FPS
+ *  blend_frames:       0=Off, 1=On
+ *  dither_pattern:     0=Staggered, 1=Grid, 2=Staggered (L), 3=Grid (L), 4=Staggered (D), 5=Grid (D)
+ *  picture_squish:     0=Off (2x), 1=3:5, 2=4:7, 3=8:15
+ *  dither_line_35:     0..2, squished line 1..3 (from top) at 3:5
+ *  dither_line_47:     0..3, squished line 1..4 at 4:7
+ *  dither_line_815:    0..7, squished line 1..8 at 8:15
+ *  picture_offset:     0..24, top-crop of the 120-line 2x window (12 = centered)
+ *  picture_offset_47:  0..6, top-crop of the 138-line 4:7 window (3 = centered)
+ *  picture_offset_815: 0..16, top-crop of the 128-line 8:15 window (8 = centered)
+ *  dither_stable:      0=Off, 1=On
+ *  ghosting:           0=Off, 1=On (DMG only)
  */
 PREF(framerate, 1)
 PREF(blend_frames, 0)
 PREF(dither_pattern, 0)
 PREF(picture_squish, 1)
-PREF(dither_line, 2)
+PREF(dither_line_35, 2)
+PREF(dither_line_47, 1)
+PREF(dither_line_815, 3)
 PREF(picture_offset, 12)
 PREF(picture_offset_47, 3)
+PREF(picture_offset_815, 8)
 PREF(dither_stable, 1)
 PREF(ghosting, 0)
 
@@ -133,10 +139,13 @@ PREF(boot_fade, 1)
  * script_has_prompted:            0=No, 1=Yes (not a real setting)
  * recommended_settings_ignored:   0=No, 1=Yes (not a real setting)
  * cgb_only_has_prompted:          0=No, 1=Yes (not a real setting)
+ * dither_line:                    squished line of the active pattern (never saved);
+ *                                 scripts may force it
  */
 PREF(script_has_prompted, 0)
 PREF(recommended_settings_ignored, 0)
 PREF(cgb_only_has_prompted, 0)
+PREF(dither_line, 0)
 
 /*
  * scripts can use these arbitrarily (see script_custom_setting_add),

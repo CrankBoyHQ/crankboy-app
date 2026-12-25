@@ -194,6 +194,7 @@ static ScriptData* on_begin(gb_s* gb, const char* header_name)
     force_pref(dither_line, 2);
     lock_pref(picture_offset);
     lock_pref(picture_offset_47);
+    lock_pref(picture_offset_815);
     lock_pref(picture_squish);
 
     gbScreenRequiresFullRefresh = true;
