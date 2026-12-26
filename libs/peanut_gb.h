@@ -5522,7 +5522,7 @@ __shell void update_fb_dirty_lines(
     int fb_y_playdate_current_bottom = CB_LCD_Y + CB_LCD_HEIGHT;
     const unsigned scaling = game_picture_scaling ? game_picture_scaling : 0x1000;
 
-    int scale_index = preferences_dither_line;
+    int scale_index = game_dither_line;
     if (preferences_dither_stable)
         scale_index += 256 - scy;
     scale_index %= scaling;

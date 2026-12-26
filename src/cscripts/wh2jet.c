@@ -205,11 +205,7 @@ static ScriptData* on_begin(gb_s* gb, const char* header_name)
     (void)gb;
     (void)header_name;
 
-    lock_pref(dither_line);
-    lock_pref(picture_offset);
-    lock_pref(picture_offset_47);
-    lock_pref(picture_offset_815);
-    lock_pref(picture_squish);
+    lock_picture_settings();
 
     ScriptData* data = allocz(ScriptData);
     data->start_armed = true;

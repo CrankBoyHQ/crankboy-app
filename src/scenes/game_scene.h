@@ -233,6 +233,12 @@ extern unsigned game_picture_x_offset;
 // 0 means 100% vertical scaling
 extern unsigned game_picture_scaling;
 
+// which line of each squish group is squished, counted from the group top
+extern unsigned game_dither_line;
+
+// a script owns the picture layout (pattern, scaling line, offset)
+extern bool picture_settings_locked;
+
 // [first, last) gameboy rows to render.
 extern unsigned game_picture_y_top;
 extern unsigned game_picture_y_bottom;

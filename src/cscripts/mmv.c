@@ -42,11 +42,7 @@ static bool cmp_swap(char* buff, unsigned len, uint16_t addr, uint16_t stride)
 
 static ScriptData* on_begin(gb_s* gb, char* header_name)
 {
-    lock_pref(dither_line);
-    lock_pref(picture_offset);
-    lock_pref(picture_offset_47);
-    lock_pref(picture_offset_815);
-    lock_pref(picture_squish);
+    lock_picture_settings();
 
     ScriptData* data = allocz(ScriptData);
     data->org_selector_y = -1;

@@ -156,11 +156,8 @@ static void force_prefs(void)
     force_pref(crank_dock_button, PREF_BUTTON_NONE);
     force_pref(crank_undock_button, PREF_BUTTON_NONE);
     force_pref(dither_stable, false);
-    force_pref(dither_line, 0);
-    lock_pref(picture_offset);
-    lock_pref(picture_offset_47);
-    lock_pref(picture_offset_815);
-    lock_pref(picture_squish);
+    game_dither_line = 0;
+    lock_picture_settings();
 }
 
 static ScriptData* on_begin(gb_s* gb, char* header_name)

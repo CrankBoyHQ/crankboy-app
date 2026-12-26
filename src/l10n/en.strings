@@ -164,7 +164,7 @@
 "setdsc_first_scaling_line" = "Due to the ratio between the GB's and Playdate's resolutions, 1 in every 3 scanlines must be vertically squished.\n\nChoose which line is squished.\n\nIf text is uneven, try adjusting this.";
 "setdsc_first_scaling_line_47" = "Due to the ratio between the GB's and Playdate's resolutions, 1 in every 4 scanlines must be vertically squished.\n\nChoose which line is squished.\n\nIf text is uneven, try adjusting this.";
 "setdsc_first_scaling_line_815" = "Due to the ratio between the GB's and Playdate's resolutions, 1 in every 8 scanlines must be vertically squished.\n\nChoose which line is squished.\n\nIf text is uneven, try adjusting this.";
-"setdsc_picture_squish" = "How the 144 GB scanlines fit the Playdate's 240 rows.\n\n3:5 - 1 in 3 scanlines squished, none off screen\n\n4:7 - 1 in 4 squished, 6 scanlines off screen\n\n8:15 - 1 in 8 squished, 16 scanlines off screen\n\nOff - 2x picture, 24 scanlines off screen";
+"setdsc_squish_pattern" = "How the 144 GB scanlines fit the Playdate's 240 rows.\n\n3:5 - 1 in 3 scanlines squished, none off screen\n\n4:7 - 1 in 4 squished, 6 scanlines off screen\n\n8:15 - 1 in 8 squished, 16 scanlines off screen\n\nOff - 2x picture, 24 scanlines off screen";
 "setdsc_line_offset" = "Chooses which 120 of the 144 scanlines are shown.\n\n0 is centered: negative keeps more of the top, positive more of the bottom.\n\nPreview available in game.";
 "setdsc_line_offset_game" = "Chooses which 120 of the 144 scanlines are shown.\n\n0 is centered: negative keeps more of the top, positive more of the bottom.\n\nPress Ⓐ to preview.";
 "setdsc_line_offset_inactive" = "Chooses which scanlines are kept when scanlines must be cut.\n\nOnly used when Squish Pattern is Off, 4:7 or 8:15.";

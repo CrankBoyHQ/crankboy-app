@@ -17,6 +17,8 @@ unsigned game_picture_x_offset;
 unsigned game_picture_y_top;
 unsigned game_picture_y_bottom;
 unsigned game_picture_scaling;
+unsigned game_dither_line;
+bool picture_settings_locked;
 LCDColor game_picture_background_color;
 bool game_hide_indicator;
 bool game_invert_indicator;
@@ -1024,6 +1026,7 @@ CB_GameScene* CB_GameScene_new(const char* rom_filename, const char* name_short,
     gameScene->menu_open_ms = 0;
 
     prefs_locked_by_script = 0;
+    picture_settings_locked = false;
 
     audio_enabled = 1;
 
@@ -1262,29 +1265,32 @@ CB_GameScene* CB_GameScene_new(const char* rom_filename, const char* name_short,
 // a script is disabled mid-session, since scripts set these every frame.
 static void CB_GameScene_reset_screen_defaults(void)
 {
-    preferences_sync_dither_line();
-
     game_picture_x_offset = CB_LCD_X;
 
-    if (preferences_picture_squish == 0)
+    const unsigned squish = preferences_squish_pattern;
+    game_dither_line = (squish == 2)   ? preferences_scaling_line_47
+                       : (squish == 3) ? preferences_scaling_line_815
+                                       : preferences_scaling_line_35;
+
+    if (squish == 0)
     {
         // 2x: offset picks which 120 GB lines are visible
         game_picture_scaling = 0;
-        game_picture_y_top = CB_MIN(preferences_picture_offset, 24);
+        game_picture_y_top = CB_MIN(preferences_line_offset, 24);
         game_picture_y_bottom = game_picture_y_top + 120;
     }
-    else if (preferences_picture_squish == 2)
+    else if (squish == 2)
     {
         // 4:7: 138 lines overflow 1-2 rows, trimmed at the top
         game_picture_scaling = 4;
-        game_picture_y_top = CB_MIN(preferences_picture_offset_47, 6);
+        game_picture_y_top = CB_MIN(preferences_line_offset_47, 6);
         game_picture_y_bottom = game_picture_y_top + 138;
     }
-    else if (preferences_picture_squish == 3)
+    else if (squish == 3)
     {
         // 8:15: 128 lines fill 240 rows at any scaling line
         game_picture_scaling = 8;
-        game_picture_y_top = CB_MIN(preferences_picture_offset_815, 16);
+        game_picture_y_top = CB_MIN(preferences_line_offset_815, 16);
         game_picture_y_bottom = game_picture_y_top + 128;
     }
     else
@@ -1331,10 +1337,9 @@ void CB_GameScene_apply_script_support(CB_GameScene* gameScene)
         gameScene->script = NULL;
 
         // Un-force any prefs the script locked, back to the user's values.
-        // (Before the screen defaults: reset reads the user's dither_line,
-        // not the script-forced value.)
         script_pref_restore_originals();
         prefs_locked_by_script = 0;
+        picture_settings_locked = false;
 
         // Scripts set these every frame; restore the no-script defaults so a
         // mid-game disable reverts scaling/layout (frame loop auto-refreshes).
@@ -1358,9 +1363,8 @@ void CB_GameScene_apply_settings(CB_GameScene* gameScene)
 {
     CB_GameSceneContext* context = gameScene->context;
 
-    // scripts that manage the display lock these settings and own the picture
-    // bounds; for every other script (and no script) apply the user's layout
-    if (!(prefs_locked_by_script & (PREFBIT_dither_line | PREFBIT_picture_squish)))
+    // a script that owns the picture keeps its layout; otherwise apply the user's
+    if (!picture_settings_locked)
         CB_GameScene_reset_screen_defaults();
 
     generate_dither_luts();
@@ -4396,6 +4400,7 @@ void CB_GameScene_render_offset_preview(CB_GameScene* gameScene)
         return;
 
     const unsigned save_scaling = game_picture_scaling;
+    const unsigned save_line = game_dither_line;
     const unsigned save_y_top = game_picture_y_top;
     const unsigned save_y_bottom = game_picture_y_bottom;
     const unsigned save_x_offset = game_picture_x_offset;
@@ -4415,6 +4420,7 @@ void CB_GameScene_render_offset_preview(CB_GameScene* gameScene)
     );
 
     game_picture_scaling = save_scaling;
+    game_dither_line = save_line;
     game_picture_y_top = save_y_top;
     game_picture_y_bottom = save_y_bottom;
     game_picture_x_offset = save_x_offset;
@@ -5055,6 +5061,7 @@ static void CB_GameScene_free(void* object)
     playdate->sound->channel->setVolume(playdate->sound->getDefaultChannel(), 1.0f);
 
     prefs_locked_by_script = 0;
+    picture_settings_locked = false;
     preferences_merge_from_disk(CB_globalPrefsPath);
     preferences_per_game = 0;
     preferences_save_state_slot = 0;

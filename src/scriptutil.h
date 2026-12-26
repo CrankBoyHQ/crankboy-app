@@ -101,6 +101,10 @@ romaddr_t rom_size(void);
         prefs_locked_by_script |= PREFBIT_##pref;                    \
     } while (0)
 
+// the script owns the picture layout (squish pattern, scaling line, offset):
+// the settings grey out and the user's layout is no longer applied
+#define lock_picture_settings() (picture_settings_locked = true)
+
 void poke_verify(unsigned bank, u16 addr, u8 prev, u8 val);
 
 // bank: can be -1, in which case search the whole ROM (still bank-aligned though.)
@@ -363,7 +367,7 @@ LCDColor get_palette_color(int c);
 // returns the number of playdate pixels associated with a
 // given scaling ratio. If input is 3 (default), output is 240.
 // first_squished = squished line position counted from the group top, 0-based
-// (pass preferences_dither_line).
+// (pass game_dither_line).
 unsigned get_game_picture_height(int scaling, int first_squished);
 
 // as above, but for a specific scanline
