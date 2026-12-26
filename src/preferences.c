@@ -15,10 +15,8 @@
 
 #include <string.h>
 
-// v2: dither_line 0=Off, 1..3 = squished line
-// v3: Off moved to squish_pattern; dither_line is only the squished line
-// v4: each squish pattern remembers its own line (dither_line_*)
-static const int pref_version = 4;
+// v2: squish_pattern added; dither_line became the per-pattern scaling lines
+static const int pref_version = 2;
 
 #define PREF(x, ...) preference_t preferences_##x;
 #include "prefs.x"
@@ -95,8 +93,7 @@ void preferences_merge_from_disk(const char* filename)
 
         // no marker = v1 prefs file
         int version = 1;
-        int legacy_line = 2;  // dither_line before it was split per pattern
-        bool has_legacy_line = false;
+        int legacy_line = 2;  // v1 dither_line, counted like scaling_line_35
         for (size_t i = 0; i < obj->n; ++i)
         {
             if (!strcmp(obj->data[i].key, "pref_version") &&
@@ -105,10 +102,7 @@ void preferences_merge_from_disk(const char* filename)
             else if (
                 !strcmp(obj->data[i].key, "dither_line") && obj->data[i].value.type == kJSONInteger
             )
-            {
                 legacy_line = obj->data[i].value.data.intval;
-                has_legacy_line = true;
-            }
         }
 
         for (size_t i = 0; i < obj->n; ++i)
@@ -121,29 +115,7 @@ void preferences_merge_from_disk(const char* filename)
 #include "prefs.x"
         }
 
-        // migrations only convert a stored dither_line, never the default
-        if (version < 2 && has_legacy_line)
-        {
-            // v1: 0..2 = squished line 1..3
-            if (legacy_line <= 2)
-                ++legacy_line;
-        }
-
-        if (version < 3 && has_legacy_line)
-        {
-            if (legacy_line == 0)  // v2: 0 = Off
-            {
-                preferences_squish_pattern = 0;
-                legacy_line = 2;
-            }
-            else
-            {
-                preferences_squish_pattern = 1;
-                --legacy_line;  // v2: 1..3 = squished line 1..3
-            }
-        }
-
-        if (version < 4)
+        if (version < 2)
             preferences_scaling_line_35 = legacy_line;
     }
 
