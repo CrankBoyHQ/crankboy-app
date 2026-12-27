@@ -3125,7 +3125,9 @@ __section__(".text.tick") __space static void CB_GameScene_update(void* object, 
             }
 
             const unsigned scaling = game_picture_scaling ? game_picture_scaling : 0x1000;
-            if (preferences_dither_stable && scy % scaling != last_scy % scaling)
+            // 2x has no squished lines, so the pattern cannot shift with the scroll
+            if (game_picture_scaling != 0 && preferences_dither_stable &&
+                scy % scaling != last_scy % scaling)
             {
                 force_all_lines_dirty = true;
                 last_scy = scy;

@@ -2423,6 +2423,7 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
         .description = T(setdsc_stabilization),
         .pref_var = &preferences_dither_stable,
         .max_value = 2,
+        .locked = squish_off,
         .on_press = NULL
     };
 
