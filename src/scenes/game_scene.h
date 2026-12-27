@@ -236,6 +236,9 @@ extern unsigned game_picture_scaling;
 // which line of each squish group is squished, counted from the group top
 extern unsigned game_dither_line;
 
+// first and last line of the picture are drawn at half height
+extern bool game_picture_half_height_edges;
+
 // a script owns the picture layout (pattern, scaling line, offset)
 extern bool picture_settings_locked;
 

@@ -18,6 +18,7 @@ unsigned game_picture_y_top;
 unsigned game_picture_y_bottom;
 unsigned game_picture_scaling;
 unsigned game_dither_line;
+bool game_picture_half_height_edges;
 bool picture_settings_locked;
 LCDColor game_picture_background_color;
 bool game_hide_indicator;
@@ -1266,6 +1267,7 @@ CB_GameScene* CB_GameScene_new(const char* rom_filename, const char* name_short,
 static void CB_GameScene_reset_screen_defaults(void)
 {
     game_picture_x_offset = CB_LCD_X;
+    game_picture_half_height_edges = false;
 
     const unsigned squish = preferences_squish_pattern;
     game_dither_line = (squish == 2)   ? preferences_scaling_line_47
@@ -1281,8 +1283,9 @@ static void CB_GameScene_reset_screen_defaults(void)
     }
     else if (squish == 2)
     {
-        // 4:7: 138 lines overflow 1-2 rows, trimmed at the top
+        // 4:7: half-height edge lines make 138 lines fill 240 rows
         game_picture_scaling = 4;
+        game_picture_half_height_edges = true;
         game_picture_y_top = CB_MIN(preferences_line_offset_47, 6);
         game_picture_y_bottom = game_picture_y_top + 138;
     }
@@ -4401,6 +4404,7 @@ void CB_GameScene_render_offset_preview(CB_GameScene* gameScene)
 
     const unsigned save_scaling = game_picture_scaling;
     const unsigned save_line = game_dither_line;
+    const bool save_half_height_edges = game_picture_half_height_edges;
     const unsigned save_y_top = game_picture_y_top;
     const unsigned save_y_bottom = game_picture_y_bottom;
     const unsigned save_x_offset = game_picture_x_offset;
@@ -4421,6 +4425,7 @@ void CB_GameScene_render_offset_preview(CB_GameScene* gameScene)
 
     game_picture_scaling = save_scaling;
     game_dither_line = save_line;
+    game_picture_half_height_edges = save_half_height_edges;
     game_picture_y_top = save_y_top;
     game_picture_y_bottom = save_y_bottom;
     game_picture_x_offset = save_x_offset;

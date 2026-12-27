@@ -5542,6 +5542,10 @@ __shell void update_fb_dirty_lines(
             dither_lut1_ptr = temp_ptr;
         }
 
+        if (game_picture_half_height_edges &&
+            (y_gb == (int)game_picture_y_top || y_gb == (int)game_picture_y_bottom - 1))
+            row_height_on_playdate = 1;
+
         int current_line_pd_top_y = fb_y_playdate_current_bottom - row_height_on_playdate;
 
         if (!((line_changed_flags[y_gb >> 4] >> (y_gb & 0xF)) & 1))

@@ -103,7 +103,8 @@ romaddr_t rom_size(void);
 
 // the script owns the picture layout (squish pattern, scaling line, offset):
 // the settings grey out and the user's layout is no longer applied
-#define lock_picture_settings() (picture_settings_locked = true)
+#define lock_picture_settings() \
+    (picture_settings_locked = true, game_picture_half_height_edges = false)
 
 void poke_verify(unsigned bank, u16 addr, u8 prev, u8 val);
 
