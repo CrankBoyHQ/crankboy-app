@@ -1902,15 +1902,17 @@ static void applyScriptLockedFilter(OptionsMenuEntry* entries, int count)
     {
         OptionsMenuEntry* entry = &entries[i];
         int j = 0;
-#define PREF(x, ...)                                                   \
-    if (entry->pref_var == &preferences_##x)                           \
-    {                                                                  \
-        if (prefs_locked_by_script & (1 << (preferences_bitfield_t)j)) \
-        {                                                              \
-            entry->locked = 1;                                         \
-            entry->description = T(setdsc_disabled_by_script);         \
-        }                                                              \
-    }                                                                  \
+#define PREF(x, ...)                                                                        \
+    if (entry->pref_var == &preferences_##x)                                                \
+    {                                                                                       \
+        preferences_bitfield_t bit = (preferences_bitfield_t)1 << j;                        \
+        bool picture_locked = picture_settings_locked && (PREFBITS_PICTURE_SETTINGS & bit); \
+        if ((prefs_locked_by_script & bit) || picture_locked)                               \
+        {                                                                                   \
+            entry->locked = 1;                                                              \
+            entry->description = T(setdsc_disabled_by_script);                              \
+        }                                                                                   \
+    }                                                                                       \
     ++j;
 #include "../prefs.x"
     }
@@ -2343,7 +2345,6 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
         .description = T(setdsc_squish_pattern),
         .pref_var = &preferences_squish_pattern,
         .max_value = 4,
-        .locked = picture_settings_locked,
         .rebuild_when_changed = 1,
         .on_press = NULL
     };
@@ -2372,7 +2373,6 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
         .description = scaling_line_desc,
         .pref_var = scaling_line_pref,
         .max_value = (unsigned)scaling_line_max,
-        .locked = picture_settings_locked,
         .on_press = NULL
     };
 
@@ -2413,7 +2413,7 @@ static OptionsMenuEntry* build_display(SectionDef* def, CB_SettingsScene* scene,
         .description = line_offset_desc,
         .pref_var = line_offset_pref,
         .max_value = (unsigned)line_offset_max,
-        .locked = line_offset_max == 0 || picture_settings_locked,
+        .locked = line_offset_max == 0,
         .on_press = viewport_preview_press
     };
 

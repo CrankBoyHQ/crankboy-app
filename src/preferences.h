@@ -136,4 +136,10 @@ extern preferences_bitfield_t prefs_locked_by_script;
 // preferences that are never saved to disk
 #define PREFBITS_TRANSIENT (0)
 
+// preferences covered by a script's lock_picture_settings()
+#define PREFBITS_PICTURE_SETTINGS                                                 \
+    (PREFBIT_squish_pattern | PREFBIT_scaling_line_35 | PREFBIT_scaling_line_47 | \
+     PREFBIT_scaling_line_815 | PREFBIT_line_offset | PREFBIT_line_offset_47 |    \
+     PREFBIT_line_offset_815)
+
 #endif /* preferences_h */
