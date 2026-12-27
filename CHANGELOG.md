@@ -1,3 +1,38 @@
+# v3.1.0 - (2026-12-27)
+
+New scaling options: **Squish Pattern** and **Line Offset** let you decide how the GB picture fits the Playdate screen.
+
+## Display
+
+- New **Squish Pattern** setting: 3:5 (default), 4:7 and 8:15 (fewer squished lines, some scanlines cut off) or Off (a clean 2x picture).
+- New **Line Offset** setting picks which scanlines stay visible. Pressing Ⓐ shows fa live preview.
+- Each pattern remembers its own First Scaling Line.
+
+## Audio
+
+- **Fast** is now the default sound mode. Only games with voice samples need Accurate.
+- Recommended settings for 74 games with voice samples: CrankBoy offers to apply them on launch.
+- More hardware-faithful DMG sound.
+
+## Emulation
+
+- Improved timing accuracy (timers, video, HALT wake-up).
+
+## Scripts
+
+- Fixed lagging life/HP and subweapon boxes in the Trip World and Castlevania II scripts.
+- Fixed the "CRANK TO SAVE" message staying on screen after leaving a save point in Metroid II.
+
+## Japanese Language (WIP)
+
+- Roughly 60% of the UI has been translated.
+
+## Bug Fixes
+
+- Fixed Pokémon Brown freezing on a held note (Accurate sound).
+- Fixed screen strobing when games rapidly switch the LCD off and on.
+- Fixed a 3 second stall when starting the first game.
+
 # v3.0.2 - (2026-11-17)
 
 ## Catalog
