@@ -1245,8 +1245,8 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
                 gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
                 if (!gb->is_cgb_mode)
                 {
-                    int byte_idx = s_ch3_cursor_valid ? (s_ch3_cursor_pos >> 1) & 0xF
-                                                      : ((c->val + 1) >> 1) & 0xF;
+                    int last = s_ch3_cursor_valid ? s_ch3_cursor_pos : c->val;
+                    int byte_idx = ((last + 1) >> 1) & 0xF;
                     uint8_t* wave_ram = audio_mem(audio) + (0xFF30 - AUDIO_ADDR_COMPENSATION);
                     if (byte_idx < 4)
                     {
