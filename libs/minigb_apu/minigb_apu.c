@@ -1276,16 +1276,11 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
 
     c->envelope_smooth = (int32_t)c->volume << 8;
 
-    // DMG: trigger reloads length only if it expired (counter 0).
-    gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
+    // A trigger reloads the length only when it has expired (counter 0).
     uint16_t remaining = (uint16_t)(c->len.inc >> 16);
-    if (remaining == 0 || gb->is_cgb_mode)
+    if (remaining == 0)
     {
-        int load = len_max - c->len.load;
-        // DMG: an expired counter reloads to maximum; the NRx1 field
-        // only feeds the write path.
-        if (!gb->is_cgb_mode)
-            load = len_max;
+        int load = len_max;
 
         // Obscure max-1 reload (63 vs 64) when the next DIV-APU step
         // doesn't clock the length counter.
@@ -1598,12 +1593,8 @@ __apu_write void audio_write(
     {
         static const uint8_t duty_lookup[] = {0x80, 0x81, 0xE1, 0x7E};
         chans[i].len.load = val & 0x3f;
-        gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
-        if (!gb->is_cgb_mode)
-        {
-            // DMG: NRx1 write reloads the live length (0 = 64).
-            chans[i].len.inc = 256u | ((64u - (val & 0x3f)) << 16);
-        }
+        // An NRx1 write reloads the live length (0 = 64).
+        chans[i].len.inc = 256u | ((64u - (val & 0x3f)) << 16);
         if (i < 2)
         {  // Only for square channels
             chans[i].square.duty = duty_lookup[val >> 6];
@@ -1613,14 +1604,8 @@ __apu_write void audio_write(
 
     case 0xFF1B:
         chans[i].len.load = val;
-        {
-            gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
-            if (!gb->is_cgb_mode)
-            {
-                // DMG: NRx1 write reloads the live length (0 = 256).
-                chans[i].len.inc = 256u | ((256u - val) << 16);
-            }
-        }
+        // An NRx1 write reloads the live length (0 = 256).
+        chans[i].len.inc = 256u | ((256u - val) << 16);
         break;
 
     case 0xFF13:
