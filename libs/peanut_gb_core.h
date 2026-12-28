@@ -2580,7 +2580,10 @@ done_instr_timing:
                 gb->counter.div_count &= 0x7F;
 
                 if (preferences_sound_mode == 1)
-                    __apu_div_tick_detect(&gb->audio, old_div, div_inc, 0x20u);
+                    __apu_div_tick_detect(
+                        &gb->audio, old_div, div_inc, 0x20u,
+                        gb->counter.apu_count + inst_cycles - gb->counter.div_count, div_threshold
+                    );
                 else if (preferences_sound_mode == 2)
                     __apu_div_step_track(old_div, div_inc, 0x20u);
             }
@@ -2593,7 +2596,10 @@ done_instr_timing:
                 gb->counter.div_count &= 0xFF;
 
                 if (preferences_sound_mode == 1)
-                    __apu_div_tick_detect(&gb->audio, old_div, div_inc, 0x10u);
+                    __apu_div_tick_detect(
+                        &gb->audio, old_div, div_inc, 0x10u,
+                        gb->counter.apu_count + inst_cycles - gb->counter.div_count, div_threshold
+                    );
                 else if (preferences_sound_mode == 2)
                     __apu_div_step_track(old_div, div_inc, 0x10u);
             }
@@ -2601,6 +2607,11 @@ done_instr_timing:
 
         gb->counter.lcd_count += inst_cycles;
         gb->counter.apu_count += inst_cycles;
+
+        /* A due CH1 sweep switch-off must not wait for the next
+         * register access. */
+        if (gb->audio.ch1_sweep_off_pending && preferences_sound_mode == 1)
+            audio_flush_ch1_sweep_off(&gb->audio, gb->counter.apu_count);
 
         /* LCD-on/off writes rebase the counters to the write bus cycle. Offsets
          * are unshifted batch T: shift like inst_cycles and clamp (no underflow). */

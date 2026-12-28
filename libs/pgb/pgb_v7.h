@@ -175,7 +175,6 @@ struct PGB_VERSIONED(chan_freq_sweep)
     unsigned did_subtract : 1;
     unsigned enabled : 1;
     uint32_t counter;
-    uint32_t inc;
     uint8_t divider;
 };
 
@@ -253,6 +252,9 @@ struct PGB_VERSIONED(audio_data)
     /* Set when APU powers on while DIV bit 4/5 is high. The first falling
      * edge tick is skipped (hardware glitch). */
     bool skip_next_apu_tick : 1;
+
+    bool ch1_sweep_off_pending : 1;
+    uint32_t ch1_sweep_off_at;
 
     /* Pre-frame channel snapshot for event replay. */
     struct PGB_VERSIONED(chan) pre_frame_chans[4];
@@ -790,6 +792,23 @@ char* PGB_VERSIONED(gb_savestate_upgrade_to)(char** out, const char* in);
 // if NULL is returned, `out` MUST be non-null.
 // if non-NULL is returned, caller needn't free anything.
 
+static void mig_chan_v6_to_v7(struct chan_v7* dst, const struct chan_v6* src)
+{
+    memcpy(dst, src, offsetof(struct chan_v7, sweep));
+    dst->sweep.freq = src->sweep.freq;
+    dst->sweep.rate = src->sweep.rate;
+    dst->sweep.shift = src->sweep.shift;
+    dst->sweep.did_subtract = src->sweep.did_subtract;
+    dst->sweep.enabled = src->sweep.enabled;
+    dst->sweep.counter = src->sweep.counter;
+    dst->sweep.divider = src->sweep.divider;
+    memcpy(
+        (uint8_t*)dst + offsetof(struct chan_v7, sweep) + sizeof(dst->sweep),
+        (const uint8_t*)src + offsetof(struct chan_v6, sweep) + sizeof(src->sweep),
+        sizeof(struct chan_v6) - offsetof(struct chan_v6, sweep) - sizeof(src->sweep)
+    );
+}
+
 char* savestate_upgrade_to_v7(char** out, size_t* out_size, char* in, size_t in_size)
 {
     const StateHeader* const in_header = (const void*)in;
@@ -838,16 +857,34 @@ char* savestate_upgrade_to_v7(char** out, size_t* out_size, char* in, size_t in_
     memcpy(&v7_gb->gb_reg, &v6_gb->gb_reg, sizeof(struct gb_registers_s_v6));
     memcpy(
         &v7_gb->counter, &v6_gb->counter,
-        sizeof(struct gb_s_v6) - offsetof(struct gb_s_v6, counter)
+        offsetof(struct gb_s_v6, audio) - offsetof(struct gb_s_v6, counter)
     );
+
+    for (int ch = 0; ch < 4; ch++)
+    {
+        mig_chan_v6_to_v7(&v7_gb->audio.chans[ch], &v6_gb->audio.chans[ch]);
+        mig_chan_v6_to_v7(
+            &v7_gb->audio.pre_frame_chans[ch], &v6_gb->audio.pre_frame_chans[ch]
+        );
+    }
+
+    v7_gb->audio.vol_l = v6_gb->audio.vol_l;
+    v7_gb->audio.vol_r = v6_gb->audio.vol_r;
+    v7_gb->audio.div_apu_step = v6_gb->audio.div_apu_step;
+    v7_gb->audio.skip_next_apu_tick = v6_gb->audio.skip_next_apu_tick;
+    v7_gb->audio.ch1_sweep_off_pending = false;
+    v7_gb->audio.ch1_sweep_off_at = 0;
+    memcpy(
+        &v7_gb->audio.pre_frame_div_apu_step, &v6_gb->audio.pre_frame_div_apu_step,
+        sizeof(struct audio_data_v6) - offsetof(struct audio_data_v6, pre_frame_div_apu_step)
+    );
+
     v7_gb->audio.audio_mem = NULL;
-    /* New DMA-conflict fields: the v6 blob's bytes past dma_dest belong to
-     * other fields; reset to the same neutral values a fresh init has so the
-     * migration stays deterministic. */
+
+    /* New in v7: the v6 bytes in their place belong to other fields,
+     * so we start from the fresh-init neutral values. */
     v7_gb->dma_start = 0;
     v7_gb->dma_age = 0;
-    /* New field: the v6 blob's bytes in those padding bits are not grace
-     * state; start from the fresh-init neutral value. */
     v7_gb->direct.lcd_on_grace = 0;
 
     memcpy(v7_header, v6_header, sizeof(StateHeader));

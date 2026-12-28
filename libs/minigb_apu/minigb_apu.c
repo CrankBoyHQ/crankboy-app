@@ -228,7 +228,7 @@ static inline __attribute__((always_inline)) int get_audio_sample_rate(void)
 static uint32_t precomputed_noise_freqs[8][16];
 
 static inline __attribute__((always_inline)) bool calculate_new_sweep_freq(
-    audio_data* audio, chan* c, int i, bool allow_second
+    audio_data* audio, chan* c, int i, bool update_freq, uint32_t off_at
 );
 
 static inline __attribute__((always_inline)) void set_note_freq(chan* c, const uint32_t freq)
@@ -249,19 +249,42 @@ static inline __attribute__((always_inline)) void chan_enable(
     audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] = val;
 }
 
-__shell void audio_div_apu_tick(audio_data* audio);
-
-__shell void __apu_div_tick_detect(audio_data* audio, uint8_t old_div, uint8_t inc, unsigned mask)
+__shell void __apu_div_tick_detect(
+    audio_data* audio, uint8_t old_div, uint8_t inc, unsigned mask, uint32_t inc_time,
+    unsigned inc_period
+)
 {
     while (inc--)
     {
         old_div++;
         if ((old_div & mask) == 0 && ((old_div - 1) & mask) != 0)
-            audio_div_apu_tick(audio);
+            audio_div_apu_tick(audio, inc_time - inc_period * inc);
     }
 }
 
-__shell void audio_div_apu_tick(audio_data* audio)
+__shell void audio_flush_ch1_sweep_off(audio_data* audio, uint32_t now)
+{
+    if (audio->ch1_sweep_off_pending && (int32_t)(now - audio->ch1_sweep_off_at) >= 0)
+    {
+        audio->ch1_sweep_off_pending = false;
+        chan_enable(audio, 0, false);
+    }
+}
+
+static inline __attribute__((always_inline)) void ch1_sweep_off(
+    audio_data* audio, int i, uint32_t off_at
+)
+{
+    if (i == 0 && off_at != APU_TICK_UNTIMED)
+    {
+        audio->ch1_sweep_off_pending = true;
+        audio->ch1_sweep_off_at = off_at;
+    }
+    else
+        chan_enable(audio, i, 0);
+}
+
+__shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
 {
     // Frame sequencer stops while the APU is powered off.
     if ((audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] & 0x80) == 0)
@@ -374,16 +397,15 @@ __shell void audio_div_apu_tick(audio_data* audio)
             {
                 c0->sweep.divider = c0->sweep.rate ? c0->sweep.rate : 8;
 
+                // Hardware: a two-tick reload, then one clock per shift step.
+                uint32_t off_at = APU_TICK_UNTIMED;
+                if (c0->sweep.shift > 0 && tick_time != APU_TICK_UNTIMED)
+                    off_at = tick_time + 4 + 4 * c0->sweep.shift;
+
                 if (c0->sweep.rate > 0)
-                {
-                    if (c0->sweep.did_subtract)
-                        c0->sweep.did_subtract = false;  // negation-once: skip this calc
-                    else if (calculate_new_sweep_freq(audio, c0, 0, true))
-                        goto sweep_done;
-                }
+                    calculate_new_sweep_freq(audio, c0, 0, true, off_at);
             }
         }
-    sweep_done:;
     }
 }
 
@@ -471,7 +493,7 @@ static inline __attribute__((always_inline)) void apply_nrx2(
 }
 
 static inline __attribute__((always_inline)) bool calculate_new_sweep_freq(
-    audio_data* audio, chan* c, int i, bool allow_second
+    audio_data* audio, chan* c, int i, bool update_freq, uint32_t off_at
 )
 {
     uint16_t new_freq;
@@ -480,8 +502,7 @@ static inline __attribute__((always_inline)) bool calculate_new_sweep_freq(
     if (!c->sweep_up)
     {
         new_freq = c->sweep.freq - new_freq;
-        if (c->sweep.shift > 0)
-            c->sweep.did_subtract = true;
+        c->sweep.did_subtract = true;
     }
     else
     {
@@ -490,26 +511,23 @@ static inline __attribute__((always_inline)) bool calculate_new_sweep_freq(
 
     if (new_freq > 2047)
     {
-        chan_enable(audio, i, 0);
+        ch1_sweep_off(audio, i, off_at);
         return true;
     }
 
-    if (c->sweep.shift > 0)
+    if (update_freq && c->sweep.shift > 0)
     {
         c->freq = new_freq;
         c->sweep.freq = new_freq;
 
         // Hardware: an updating clock calculates a second time; only the
         // overflow check applies.
-        if (allow_second)
+        uint16_t second = c->sweep_up ? new_freq + (new_freq >> c->sweep.shift)
+                                      : new_freq - (new_freq >> c->sweep.shift);
+        if (second > 2047)
         {
-            uint16_t second = c->sweep_up ? new_freq + (new_freq >> c->sweep.shift)
-                                          : new_freq - (new_freq >> c->sweep.shift);
-            if (second > 2047)
-            {
-                chan_enable(audio, i, 0);
-                return true;
-            }
+            ch1_sweep_off(audio, i, off_at);
+            return true;
         }
     }
 
@@ -1187,14 +1205,6 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
         c->sweep_up = !(val & 0x08);
         c->sweep.shift = (val & 0x07);
 
-        uint8_t period = c->sweep.rate;
-        if (period == 0)
-        {
-            period = 8;
-        }
-
-        c->sweep.inc = (128 / period);
-
         c->sweep.enabled = (c->sweep.rate != 0) || (c->sweep.shift != 0);
         c->sweep.divider = c->sweep.rate ? c->sweep.rate : 8;
         if (preferences_sound_mode == 2 && c->sweep.rate > 0)
@@ -1209,7 +1219,7 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
 
         if (c->sweep.shift > 0)
         {
-            if (calculate_new_sweep_freq(audio, c, i, false))
+            if (calculate_new_sweep_freq(audio, c, i, false, APU_TICK_UNTIMED))
             {
                 return;
             }
@@ -1308,6 +1318,8 @@ uint8_t audio_read(audio_data* audio, const uint16_t addr, uint32_t apu_count)
     };
     /* clang-format on */
 
+    audio_flush_ch1_sweep_off(audio, apu_count);
+
     /* While CH3 plays: DMG reads return 0xFF unless the access overlaps
      * CH3's fetch; CGB returns the last-read byte. */
     if (addr >= 0xFF30 && addr <= 0xFF3F)
@@ -1387,6 +1399,11 @@ __apu_write void audio_write(
     audio_data* restrict audio, const uint16_t addr, const uint8_t val, uint32_t apu_count
 )
 {
+    audio_flush_ch1_sweep_off(audio, apu_count);
+    /* A trigger restarts CH1, so a pending sweep switch-off no longer applies. */
+    if (addr == 0xFF14 && (val & 0x80))
+        audio->ch1_sweep_off_pending = false;
+
     /* No recording under turbo (uncap fps): generation can never keep up
      * with unthrottled emulation; the batch would only overflow. Live state
      * application continues, and generation falls through to live render. */
@@ -1441,6 +1458,7 @@ __apu_write void audio_write(
             }
             audio->div_apu_step = 0;
             audio->skip_next_apu_tick = false;
+            audio->ch1_sweep_off_pending = false;
         }
         else if (!was_on)
         {
@@ -1544,33 +1562,7 @@ __apu_write void audio_write(
         uint8_t new_rate = (val >> 4) & 0x07;
         chans[0].sweep_up = !(val & 0x08);
         chans[0].sweep.shift = val & 0x07;
-
-        if (new_rate == 0)
-        {
-            chans[0].sweep.rate = 0;
-            chans[0].sweep.inc = 0;
-            chans[0].sweep.enabled = (chans[0].sweep.shift != 0);
-            // Timer treats period 0 as 8.
-            chans[0].sweep.divider = 8;
-        }
-        else
-        {
-            bool was_zero = (chans[0].sweep.rate == 0);
-            chans[0].sweep.rate = new_rate;
-            chans[0].sweep.inc = 128 / new_rate;
-            chans[0].sweep.enabled = true;
-            if (was_zero)
-                chans[0].sweep.divider = new_rate;
-            // else: divider not reset; hardware loads new pace on
-            // sweep iteration completion (when divider hits 0).
-        }
-
-        if (chans[0].sweep_up && chans[0].sweep.shift > 0)
-        {
-            uint16_t check = chans[0].sweep.freq + (chans[0].sweep.freq >> chans[0].sweep.shift);
-            if (check > 2047)
-                chan_enable(audio, 0, false);
-        }
+        chans[0].sweep.rate = new_rate;
 
         if (old_sweep_up == false && chans[0].sweep_up == true && chans[0].sweep.did_subtract)
         {
@@ -1765,6 +1757,7 @@ void audio_reset(audio_data* audio)
     chan* chans = audio->chans;
 
     memset(chans, 0, 4 * sizeof(chan));
+    audio->ch1_sweep_off_pending = false;
     chans[0].val = chans[1].val = -1;
     chans[2].wave.sample = 0;
     chans[0].square.duty_counter = 2;
@@ -2330,7 +2323,7 @@ __shell static void apu_div_tick_sched_advance(audio_data* audio, int samples, i
     while (samples >= s_apu_tick_left)
     {
         samples -= s_apu_tick_left;
-        audio_div_apu_tick(audio);
+        audio_div_apu_tick(audio, APU_TICK_UNTIMED);
         s_apu_tick_rem_accum += (uint16_t)(sample_rate % 512);
         s_apu_tick_left = (uint16_t)(sample_rate / 512);
         if (s_apu_tick_rem_accum >= 512)
@@ -2361,6 +2354,13 @@ __shell int audio_replay_pending_frames(void)
  * core at the end of gb_run_frame with the frame's final apu_count. */
 __shell void audio_note_frame_end(audio_data* audio, uint32_t apu_count)
 {
+    /* A frame boundary outlives any pending sweep switch-off. */
+    if (audio->ch1_sweep_off_pending)
+    {
+        audio->ch1_sweep_off_pending = false;
+        chan_enable(audio, 0, false);
+    }
+
     /* No recording under turbo (uncap fps): see audio_write. */
     if (audio->pre_frame_valid && preferences_sound_mode == 2 && preferences_uncap_fps == 0)
     {

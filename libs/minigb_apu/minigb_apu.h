@@ -88,11 +88,21 @@ void audio_reset_snapshot(audio_data* audio);
  * 3=CH4). Freezes channel state while set; measurement only. */
 void audio_set_skip_mask(uint8_t m);
 
+/* Sentinel: the caller has no apu_count clock. */
+#define APU_TICK_UNTIMED 0xFFFFFFFFu
+
 /* Advance the DIV-APU frame sequencer one step (512 Hz DIV falling edge;
  * bit 4 DMG/CGB normal speed, bit 5 CGB double speed). */
-__shell void audio_div_apu_tick(audio_data* audio);
+__shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time);
 
-__shell void __apu_div_tick_detect(audio_data* audio, uint8_t old_div, uint8_t inc, unsigned mask);
+/* Detect falling DIV-APU edges; newest increment at inc_time, inc_period apart. */
+__shell void __apu_div_tick_detect(
+    audio_data* audio, uint8_t old_div, uint8_t inc, unsigned mask, uint32_t inc_time,
+    unsigned inc_period
+);
+
+/* Apply a pending CH1 sweep switch-off that is due at now (apu_count). */
+__shell void audio_flush_ch1_sweep_off(audio_data* audio, uint32_t now);
 
 /* Emulator-side frame-sequencer step tracking for accurate-mode replay
  * (counts DIV falling edges; replay re-anchors div_apu_step from it). */

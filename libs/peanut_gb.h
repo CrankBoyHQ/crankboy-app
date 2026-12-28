@@ -2689,18 +2689,21 @@ __shell static uint16_t pgb_tima_commit_upto(gb_s* gb);
 
 /**
  * Fast mode only: run pending DIV-APU crossings up to the access instant
- * (the batch tail fires late); skipped after a mid-batch DIV rebase.
+ * (the batch tail fires late). Repeats within a batch are fine: only the
+ * cycles since the batch's last rebase point are pending.
  */
 static inline void pgb_apu_catchup(gb_s* gb)
 {
-    if (preferences_sound_mode != 1 || pgb_div_write_offset)
+    if (preferences_sound_mode != 1)
         return;
     uint16_t div_threshold = DIV_CYCLES;
 #if PGB_IS_CGB
     div_threshold >>= gb->cgb_fast_mode_active;
 #endif
     unsigned t = pgb_scale_batch_t(gb, pgb_write_cycle);
-    unsigned avail = gb->counter.div_count + t;
+    /* Only the cycles since the batch's last rebase point are pending. */
+    unsigned base = pgb_scale_batch_t(gb, pgb_div_write_offset);
+    unsigned avail = gb->counter.div_count + t - (base > t ? t : base);
     unsigned n = avail / div_threshold;
     if (n == 0)
         return;
@@ -2710,13 +2713,14 @@ static inline void pgb_apu_catchup(gb_s* gb)
     gb->gb_reg.DIV += n;
     gb->counter.div_count = avail % div_threshold;
     pgb_div_write_offset = pgb_write_cycle;
+    uint32_t inc_time = gb->counter.apu_count + t - gb->counter.div_count;
 #if PGB_IS_CGB
     if (gb->cgb_fast_mode_active)
-        __apu_div_tick_detect(&gb->audio, old_div, n, 0x20u);
+        __apu_div_tick_detect(&gb->audio, old_div, n, 0x20u, inc_time, div_threshold);
     else
-        __apu_div_tick_detect(&gb->audio, old_div, n, 0x10u);
+        __apu_div_tick_detect(&gb->audio, old_div, n, 0x10u, inc_time, div_threshold);
 #else
-    __apu_div_tick_detect(&gb->audio, old_div, n, 0x10u);
+    __apu_div_tick_detect(&gb->audio, old_div, n, 0x10u, inc_time, div_threshold);
 #endif
 }
 
@@ -4342,7 +4346,9 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
             {
                 uint8_t div_apu_mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
                 if (gb->gb_reg.DIV & div_apu_mask)
-                    audio_div_apu_tick(&gb->audio);
+                    audio_div_apu_tick(
+                        &gb->audio, gb->counter.apu_count + pgb_scale_batch_t(gb, pgb_write_cycle)
+                    );
             }
             else if (preferences_sound_mode == 2)
             {
