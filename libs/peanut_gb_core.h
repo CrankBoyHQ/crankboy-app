@@ -2120,7 +2120,9 @@ hram_op:
              * bus-cycle end (+4) -- an unresolved conflict (needs
              * re-anchoring on the DIV bit edge). */
             pgb_write_cycle = (uint16_t)(batch_cycles + cycles - 4);
+            pgb_write_cycle_is_start = 1;
             $(__gb_write)(gb, addr, gb->cpu_reg.a);
+            pgb_write_cycle_is_start = 0;
         }
     }
     BATCH_TAIL();
@@ -2605,7 +2607,7 @@ done_instr_timing:
         if unlikely (pgb_lcd_on_offset)
         {
             unsigned on_base = pgb_scale_write_offset(gb, pgb_lcd_on_offset, inst_cycles);
-            gb->counter.lcd_count = 4 + ((unsigned)inst_cycles - on_base);
+            gb->counter.lcd_count = pgb_lcd_on_start + ((unsigned)inst_cycles - on_base);
             pgb_lcd_on_offset = 0;
         }
 

@@ -2658,14 +2658,16 @@ static uint16_t pgb_if_sample = 0xFFFF;
 static uint16_t pgb_bgp_evt_t[PGB_BGP_EVT_MAX]; /* T within the line */
 static uint8_t pgb_bgp_evt_v[PGB_BGP_EVT_MAX];
 static uint8_t pgb_bgp_evt_count;
-static uint8_t pgb_bgp_line_init;      /* BGP at mode-2 entry */
-static uint16_t pgb_div_write_offset;  /* DIV write cycle within the batch */
-static uint16_t pgb_tima_write_offset; /* TIMA/TMA write cycle within the batch */
-static uint16_t pgb_lcd_on_offset;     /* LCD-on write cycle within the batch */
-static uint16_t pgb_lcd_off_offset;    /* LCD-off write cycle within the batch */
-static uint16_t pgb_dma_write_offset;  /* OAM DMA write cycle within the batch */
-static uint8_t pgb_dma_write_pending;  /* DMA write awaiting its instruction end */
-static uint8_t pgb_oam_dirty = 1;      /* OAM changed since the mode-3 latch copy */
+static uint8_t pgb_bgp_line_init;        /* BGP at mode-2 entry */
+static uint16_t pgb_div_write_offset;    /* DIV write cycle within the batch */
+static uint16_t pgb_tima_write_offset;   /* TIMA/TMA write cycle within the batch */
+static uint16_t pgb_lcd_on_offset;       /* LCD-on write cycle within the batch */
+static uint8_t pgb_lcd_on_start;         /* line count at the LCD-on write anchor */
+static uint8_t pgb_write_cycle_is_start; /* write anchored at its bus-cycle start */
+static uint16_t pgb_lcd_off_offset;      /* LCD-off write cycle within the batch */
+static uint16_t pgb_dma_write_offset;    /* OAM DMA write cycle within the batch */
+static uint8_t pgb_dma_write_pending;    /* DMA write awaiting its instruction end */
+static uint8_t pgb_oam_dirty = 1;        /* OAM changed since the mode-3 latch copy */
 // Dirty-line tracking globals. Set by frontend before run_frame.
 // Defined in game_scene.c
 extern uint8_t* pgb_dirty_prev;
@@ -2955,7 +2957,7 @@ __attribute__((always_inline)) static inline uint8_t __gb_ppu_mode_for_lock(gb_s
             unsigned on_base = pgb_lcd_on_offset >> gb->cgb_fast_mode_active;
             if (on_base > sample)
                 on_base = sample;
-            uint32_t pos = 4 + sample - on_base;
+            uint32_t pos = pgb_lcd_on_start + sample - on_base;
             if (pos >= PPU_EARLY_MODE_3_START + gb->display.current_mode3_cycles)
                 return LCD_HBLANK;
         }
@@ -3023,7 +3025,8 @@ static inline __attribute__((always_inline)) uint8_t __gb_read_stat_synced(gb_s*
         uint32_t pos;
         if (pgb_lcd_on_offset)
         {
-            pos = 4 + (sample - pgb_scale_write_offset(gb, pgb_lcd_on_offset, sample));
+            pos =
+                pgb_lcd_on_start + (sample - pgb_scale_write_offset(gb, pgb_lcd_on_offset, sample));
         }
         else
         {
@@ -4473,7 +4476,7 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
             else if (!was_enabled && is_enabled)
             {
                 gb->direct.lcd_on_grace = PPU_EARLY_LINE_MAX + 1;
-                gb->counter.lcd_count = 4;
+                gb->counter.lcd_count = pgb_lcd_on_start = pgb_write_cycle_is_start ? 4 : 12;
                 pgb_lcd_on_offset = pgb_write_cycle;
                 gb->gb_reg.LY = 0;
                 gb->lcd_mode = LCD_SEARCH_OAM;
