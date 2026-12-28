@@ -2098,10 +2098,14 @@ hram_op:
              * at its final M-cycle end; F0 needs the same projection after
              * a TIMA write without a DIV reset. */
             pgb_write_cycle = (uint16_t)(batch_cycles + cycles - 4);
+
             if (opcode == 0xF2 ||
                 (opcode == 0xF0 && addr == 0xFF05 && !gb->gb_reg.tima_overflow_delay &&
-                 pgb_tima_write_offset && !pgb_div_write_offset))
+                 pgb_tima_write_offset && !pgb_div_write_offset &&
+                 (uint16_t)((batch_cycles + cycles) - pgb_tima_write_offset) > 16 &&
+                 (uint16_t)((batch_cycles + cycles) - pgb_tima_write_offset) <= 64))
                 pgb_write_cycle = (uint16_t)(batch_cycles + cycles);
+
             /* The read value latches one M-cycle before the data
              * access (F0 fetch+4, F2 fetch+0) = end minus 8 for both. */
             pgb_if_sample = (uint16_t)(batch_cycles + cycles - 8);

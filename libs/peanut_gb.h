@@ -2683,6 +2683,8 @@ static inline __attribute__((always_inline)) unsigned pgb_scale_batch_t(gb_s* gb
     return t >> gb->cgb_fast_mode_active;
 }
 
+__shell static uint16_t pgb_tima_commit_upto(gb_s* gb);
+
 /**
  * Fast mode only: run pending DIV-APU crossings up to the access instant
  * (the batch tail fires late); skipped after a mid-batch DIV rebase.
@@ -2700,6 +2702,8 @@ static inline void pgb_apu_catchup(gb_s* gb)
     unsigned n = avail / div_threshold;
     if (n == 0)
         return;
+    /* Count TIMA up to here before the rebase point moves past it. */
+    pgb_tima_commit_upto(gb);
     uint8_t old_div = gb->gb_reg.DIV;
     gb->gb_reg.DIV += n;
     gb->counter.div_count = avail % div_threshold;
