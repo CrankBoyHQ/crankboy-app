@@ -197,13 +197,14 @@ static void apu_gain_fill(uint16_t* gain, uint32_t a_q16, uint32_t b_q16, uint16
 #define MIN(a, b) (a <= b ? a : b)
 #endif
 
-#define VOL_INIT_MAX (INT16_MAX / 8)
-#define VOL_INIT_MIN (INT16_MIN / 8)
+#define MAX_CHAN_VOLUME 15
+
+/* Channel levels as the DAC emits them: 0 V for a low step, VOL_INIT_MAX for a
+ * high one. The callback's coupling capacitor removes the DC. */
+#define VOL_INIT_MAX ((2 * INT16_MAX / 8) / MAX_CHAN_VOLUME)
 
 /* Fixed timing reference, independent of output sample rate. */
 #define FREQ_INC_REF 44100
-
-#define MAX_CHAN_VOLUME 15
 
 #if TARGET_PLAYDATE
 /* Q1.15 fixed-point equivalents of the factors below. */
@@ -693,9 +694,7 @@ __apu_sample_gen static void update_square(
             {
                 c->freq_counter -= sample_rate;
                 c->square.duty_counter = (c->square.duty_counter + 1) & 7;
-                c->val = (c->square.duty & (1 << c->square.duty_counter))
-                             ? VOL_INIT_MAX / MAX_CHAN_VOLUME
-                             : VOL_INIT_MIN / MAX_CHAN_VOLUME;
+                c->val = (c->square.duty & (1 << c->square.duty_counter)) ? VOL_INIT_MAX : 0;
                 step_count++;
                 step_sum += c->val;
             }
@@ -716,9 +715,7 @@ __apu_sample_gen static void update_square(
             {
                 c->square.duty_counter = (c->square.duty_counter + 1) & 7;
                 weighted_sum += (int32_t)(pos - prev_pos) * c->val;
-                c->val = (c->square.duty & (1 << c->square.duty_counter))
-                             ? VOL_INIT_MAX / MAX_CHAN_VOLUME
-                             : VOL_INIT_MIN / MAX_CHAN_VOLUME;
+                c->val = (c->square.duty & (1 << c->square.duty_counter)) ? VOL_INIT_MAX : 0;
                 prev_pos = pos;
             }
 
@@ -1059,8 +1056,7 @@ __apu_sample_gen static void update_noise(
                     c->noise.lfsr_reg |= (xor_res << 14);
                     if (c->lfsr_narrow)
                         c->noise.lfsr_reg = (c->noise.lfsr_reg & ~(1 << 6)) | (xor_res << 6);
-                    c->val = (c->noise.lfsr_reg & 1) ? (VOL_INIT_MAX / MAX_CHAN_VOLUME)
-                                                     : (VOL_INIT_MIN / MAX_CHAN_VOLUME);
+                    c->val = (c->noise.lfsr_reg & 1) ? VOL_INIT_MAX : 0;
                     step_count++;
                     step_sum += c->val;
                 }
@@ -1103,8 +1099,7 @@ __apu_sample_gen static void update_noise(
                     c->noise.lfsr_reg |= (xor_res << 14);
                     if (c->lfsr_narrow)
                         c->noise.lfsr_reg = (c->noise.lfsr_reg & ~(1 << 6)) | (xor_res << 6);
-                    c->val = (c->noise.lfsr_reg & 1) ? (VOL_INIT_MAX / MAX_CHAN_VOLUME)
-                                                     : (VOL_INIT_MIN / MAX_CHAN_VOLUME);
+                    c->val = (c->noise.lfsr_reg & 1) ? VOL_INIT_MAX : 0;
 
                     uint32_t seg = sample_rate;
                     if (total - done < seg)
@@ -1177,6 +1172,7 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
 
     // DMG wave RAM corruption on retrigger: must capture before chan_enable.
     bool wave_was_active = (i == 2) && c->enabled;
+    bool was_enabled = c->enabled;
 
     if (c->powered)
         chan_enable(audio, i, 1);
@@ -1273,12 +1269,18 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
         c->val = 0;
         c->wave.pulsed = true;
     }
+    else if (i < 2)
+    {
+        // Low until the first timer expiry after the channel's first trigger.
+        if (!was_enabled)
+            c->val = 0;
+    }
     else if (i == 3)
     {  // noise
         // Inverted-LFSR (XNOR) convention: 0 is the dual of hardware's
         // all-ones load. 0x7FFF would latch the register (constant DC).
         c->noise.lfsr_reg = 0x0000;
-        c->val = VOL_INIT_MIN / MAX_CHAN_VOLUME;
+        c->val = 0;
     }
 
     // A trigger reloads the length only when it has expired (counter 0).
@@ -1748,7 +1750,7 @@ void audio_reset(audio_data* audio)
     audio->ch1_sweep_off_pending = false;
     chans[0].val = chans[1].val = -1;
     chans[2].wave.sample = 0;
-    chans[0].square.duty_counter = 2;
+    chans[0].square.duty_counter = 0;
     chans[0].freq_counter = 0x7F9;
     chans[0].powered = 1;
     chans[3].noise.lfsr_reg = 0x7FFF;
