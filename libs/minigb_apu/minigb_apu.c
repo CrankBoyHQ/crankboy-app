@@ -411,7 +411,7 @@ __shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
 
                 // Hardware: a two-tick reload, then one clock per shift step.
                 uint32_t off_at = APU_TICK_UNTIMED;
-                if (c0->sweep.shift > 0 && tick_time != APU_TICK_UNTIMED)
+                if (tick_time != APU_TICK_UNTIMED)
                     off_at = tick_time + 4 + 4 * c0->sweep.shift;
 
                 if (c0->sweep.rate > 0)
