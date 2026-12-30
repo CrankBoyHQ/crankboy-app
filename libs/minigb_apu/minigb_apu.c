@@ -623,9 +623,9 @@ __attribute__((always_inline)) static inline bool update_freq(
 }
 
 /* gain_q4: optional per-sample volume array (vol*16, replay fractional NRx2
- * PCM). When non-NULL it carries the write-driven volume: envelope_smooth is
- * bypassed and the above-Nyquist early-out is lifted (PCM players park the
- * carrier at max frequency and stay audible via the averaged DC mean). */
+ * PCM). When non-NULL it carries the write-driven volume and the above-Nyquist
+ * early-out is lifted (PCM players park the carrier at max frequency and stay
+ * audible via the averaged DC mean). */
 __apu_sample_gen static void update_square(
     audio_data* restrict audio, int16_t* left, int16_t* right, const bool ch2, int len,
     const uint16_t* gain_q4
@@ -704,9 +704,6 @@ __apu_sample_gen static void update_square(
                 sample_out = (step_sum / step_count) * c->volume;
             else
                 sample_out = c->val * c->volume;
-
-            // Keep the smoothing ramp synced for a click-free switch to accurate.
-            c->envelope_smooth = (int32_t)c->volume << 8;
         }
         else
         {
@@ -735,21 +732,13 @@ __apu_sample_gen static void update_square(
             }
             else
             {
-                int32_t target_vol = (int32_t)c->volume << 8;
-                c->envelope_smooth += (target_vol - c->envelope_smooth) >> 3;
-                effective_volume = (c->envelope_smooth + 128) >> 8;
+                effective_volume = c->volume;
             }
 
             if (c->freq_inc > 0)
                 sample_out = (weighted_sum / (int32_t)c->freq_inc) * effective_volume;
             else
                 sample_out = c->val * effective_volume;
-
-            if (c->sample_surpressed)
-            {
-                sample_out = INT16_MIN / 8;
-                c->sample_surpressed = false;
-            }
         }
 
         if (c->muted)
@@ -1084,9 +1073,6 @@ __apu_sample_gen static void update_noise(
                 mono_sample = (step_sum / step_count) * c->volume;
             else
                 mono_sample = c->val * c->volume;
-
-            // Keep the smoothing ramp synced for a click-free switch to accurate.
-            c->envelope_smooth = (int32_t)c->volume << 8;
         }
         else
         {
@@ -1133,9 +1119,7 @@ __apu_sample_gen static void update_noise(
             if (c->muted)
                 continue;
 
-            int32_t target_vol = (int32_t)c->volume << 8;
-            c->envelope_smooth += (target_vol - c->envelope_smooth) >> 3;
-            int32_t effective_volume = (c->envelope_smooth + 128) >> 8;
+            int32_t effective_volume = c->volume;
 
             if (total > 0)
                 mono_sample = (weighted_sum / (int32_t)total) * effective_volume;
@@ -1193,11 +1177,6 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
 
     // DMG wave RAM corruption on retrigger: must capture before chan_enable.
     bool wave_was_active = (i == 2) && c->enabled;
-
-    // Digital-zero surpression on first start only (not re-trigger).
-    // Must check c->enabled before chan_enable sets it to 1. Accurate mode only.
-    if ((i == 0 || i == 1) && preferences_sound_mode == 2)
-        c->sample_surpressed = !c->enabled;
 
     if (c->powered)
         chan_enable(audio, i, 1);
@@ -1301,8 +1280,6 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
         c->noise.lfsr_reg = 0x0000;
         c->val = VOL_INIT_MIN / MAX_CHAN_VOLUME;
     }
-
-    c->envelope_smooth = (int32_t)c->volume << 8;
 
     // A trigger reloads the length only when it has expired (counter 0).
     uint16_t remaining = (uint16_t)(c->len.inc >> 16);
@@ -2587,11 +2564,6 @@ __shell static int replay_event_span(
         );
         offset += rem;
     }
-
-    // Re-sync the smoothing ramp for the next non-gain span.
-    for (int ch = 0; ch < 2; ch++)
-        if (sq_gain[ch])
-            audio->chans[ch].envelope_smooth = (int32_t)audio->chans[ch].volume << 8;
 
     return resume_idx;
 }

@@ -188,7 +188,6 @@ struct PGB_VERSIONED(chan)
     unsigned lfsr_narrow : 1;
     unsigned sweep_up : 1;
     unsigned len_enabled : 1;
-    unsigned sample_surpressed : 1;
     unsigned env_pending : 1;
 
     uint8_t volume : 4;
@@ -229,8 +228,6 @@ struct PGB_VERSIONED(chan)
             bool sum_valid;
         } wave;
     };
-
-    int32_t envelope_smooth;
 
     /* Accurate-mode frame sequencer dividers. Tick at 64 Hz (envelope) / 128 Hz
      * (sweep). Loaded from env.step / sweep.rate on trigger, decremented at
@@ -787,7 +784,20 @@ char* PGB_VERSIONED(gb_savestate_upgrade_to)(char** out, const char* in);
 
 static void mig_chan_v6_to_v7(struct chan_v7* dst, const struct chan_v6* src)
 {
-    memcpy(dst, src, offsetof(struct chan_v7, sweep));
+    dst->enabled = src->enabled;
+    dst->powered = src->powered;
+    dst->on_left = src->on_left;
+    dst->on_right = src->on_right;
+    dst->muted = src->muted;
+    dst->lfsr_narrow = src->lfsr_narrow;
+    dst->sweep_up = src->sweep_up;
+    dst->len_enabled = src->len_enabled;
+    dst->env_pending = src->env_pending;
+    dst->volume = src->volume;
+    dst->volume_init = src->volume_init;
+    memcpy(
+        &dst->freq, &src->freq, offsetof(struct chan_v6, sweep) - offsetof(struct chan_v6, freq)
+    );
     dst->sweep.freq = src->sweep.freq;
     dst->sweep.rate = src->sweep.rate;
     dst->sweep.shift = src->sweep.shift;
@@ -798,8 +808,10 @@ static void mig_chan_v6_to_v7(struct chan_v7* dst, const struct chan_v6* src)
     memcpy(
         (uint8_t*)dst + offsetof(struct chan_v7, sweep) + sizeof(dst->sweep),
         (const uint8_t*)src + offsetof(struct chan_v6, sweep) + sizeof(src->sweep),
-        sizeof(struct chan_v6) - offsetof(struct chan_v6, sweep) - sizeof(src->sweep)
+        offsetof(struct chan_v6, envelope_smooth) - offsetof(struct chan_v6, sweep) -
+            sizeof(src->sweep)
     );
+    dst->env_divider = src->env_divider;
 }
 
 char* savestate_upgrade_to_v7(char** out, size_t* out_size, char* in, size_t in_size)
