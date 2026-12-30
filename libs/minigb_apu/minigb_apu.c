@@ -91,6 +91,23 @@ static struct
     bool valid;
 } s_replay_checkpoint;
 
+/* Cycles from the event being applied to the DIV-APU tick event after it,
+ * UINT32_MAX when none follows in this span; and whether the tick event
+ * before it is at the same cycle. */
+static uint32_t s_apu_next_tick_dist = UINT32_MAX;
+static bool s_apu_tick_at_write;
+
+static uint32_t apu_next_tick_dist(int i, int span_end)
+{
+    if (i + 1 < span_end && s_apu_events[i + 1].addr == APU_TICK_ADDR)
+        return s_apu_events[i + 1].apu_count - s_apu_events[i].apu_count;
+    return UINT32_MAX;
+}
+
+/* The live path's last and next DIV-APU tick within the frame; 0 = none yet. */
+static uint32_t s_apu_live_last_tick;
+static uint32_t s_apu_live_next_tick;
+
 static inline __attribute__((always_inline)) int get_audio_sample_rate(void);
 
 static inline uint32_t ch3_step_period(const chan* c)
@@ -283,6 +300,12 @@ static inline __attribute__((always_inline)) void ch1_sweep_off(
 __shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
 {
     /* Recorded as events so the replay orders ticks against writes exactly. */
+    if (tick_time != APU_TICK_UNTIMED && !s_replay_active)
+    {
+        const gb_s* gb = (const gb_s*)((const uint8_t*)audio - offsetof(gb_s, audio));
+        s_apu_live_last_tick = tick_time;
+        s_apu_live_next_tick = tick_time + (gb->cgb_fast_mode_active ? 4096u : 8192u);
+    }
     if (tick_time != APU_TICK_UNTIMED && s_apu_recording && !s_replay_active &&
         preferences_sound_mode == 2 && preferences_uncap_fps == 0)
     {
@@ -378,21 +401,22 @@ __shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
             if (i == 2)
                 continue;
             chan* c = chans + i;
-            if (!c->enabled || c->env.step == 0)
-                continue;
-            if (c->env.clock)
-                continue;
-            if (c->env.locked)
+            if (!c->enabled || c->env.clock || c->env.locked)
                 continue;
 
             c->env_divider--;
             if (c->env_divider == 0)
             {
-                c->env_divider = c->env.step;
-                c->env.clock = true;
-                c->env.should_lock =
-                    (c->volume == MAX_CHAN_VOLUME && c->env.up) || (c->volume == 0 && !c->env.up);
-                c->env_pending = true;
+                bool stepping = c->env.counter;
+                c->env_divider = c->env.step ? c->env.step : 8;
+                c->env.counter = c->env.step != 0;
+                if (stepping)
+                {
+                    c->env.clock = true;
+                    c->env.should_lock = (c->volume == MAX_CHAN_VOLUME && c->env.up) ||
+                                         (c->volume == 0 && !c->env.up);
+                    c->env_pending = true;
+                }
             }
         }
     }
@@ -468,11 +492,22 @@ static inline __attribute__((always_inline)) void _nrx2_glitch(
 }
 
 /* NRx2 write side effects: zombie volume glitch + envelope fields.
- * Shared by audio_write and the square-PCM gain pre-pass (shadow chan). */
+ * Shared by audio_write and the square-PCM gain pre-pass (shadow chan).
+ * A write takes effect at the end of its bus cycle: a tick inside that
+ * cycle makes it reload the envelope like a trigger, and a pending volume
+ * step is cancelled unless the write is at the clock's own cycle. */
 static inline __attribute__((always_inline)) void apply_nrx2(
-    chan* chans, int i, uint8_t val, uint8_t old_val, bool is_cgb
+    chan* chans, int i, uint8_t val, uint8_t old_val, bool is_cgb, bool tick_in_write_cycle,
+    bool tick_at_write
 )
 {
+    bool clock_high = chans[i].env.clock && !tick_at_write;
+    if (clock_high)
+    {
+        chans[i].env.clock = false;
+        chans[i].env_pending = false;
+        chans[i].env.counter = 0;
+    }
     // SameBoy _nrx2_glitch: adjust volume on NRx2 write while channel active.
     // DMG: 2-pass via 0xFF intermediate. CGB: single pass.
     if (chans[i].powered && chans[i].enabled)
@@ -493,15 +528,14 @@ static inline __attribute__((always_inline)) void apply_nrx2(
     chans[i].env.up = (val & 0x08) != 0;
     chans[i].env.step = val & 0x07;
     chans[i].env.inc = chans[i].env.step ? 64ul / (uint32_t)chans[i].env.step : 8ul;
-    chans[i].env.counter = 0;
 
-    // Reload divider and recompute lock state when NRx2 is written while
-    // the envelope clock is high (the glitch may have changed volume).
-    if (chans[i].enabled && chans[i].env.clock && chans[i].env.step > 0)
+    if (tick_in_write_cycle)
     {
-        chans[i].env_divider = chans[i].env.step;
-        chans[i].env.should_lock = (chans[i].volume == MAX_CHAN_VOLUME && chans[i].env.up) ||
-                                   (chans[i].volume == 0 && !chans[i].env.up);
+        chans[i].volume = chans[i].volume_init;
+        chans[i].env_divider = chans[i].env.step ? chans[i].env.step : 8;
+        chans[i].env.counter = chans[i].env.step != 0;
+        chans[i].env.locked = false;
+        chans[i].env.should_lock = false;
     }
 }
 
@@ -1191,14 +1225,8 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
             c->freq_counter = 0;
         }
 
-        if (c->env.step > 0)
-        {
-            c->env_divider = c->env.step;
-        }
-        else
-        {
-            c->env.counter = 0;
-        }
+        c->env_divider = c->env.step ? c->env.step : 8;
+        c->env.counter = c->env.step != 0;
     }
 
     // freq sweep
@@ -1534,6 +1562,7 @@ __apu_write void audio_write(
         c->wave.sum_valid = false;
     }
 
+    const uint8_t reg_old = audio_mem(audio)[addr - AUDIO_ADDR_COMPENSATION];
     audio_mem(audio)[addr - AUDIO_ADDR_COMPENSATION] = val;
     if (s_wave_render_src && addr >= 0xFF30 && addr <= 0xFF3F)
         s_wave_render_src[addr - 0xFF30] = val;
@@ -1563,9 +1592,13 @@ __apu_write void audio_write(
     case 0xFF21:
     {
         gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
-        uint8_t old_val = audio_mem(audio)[addr - AUDIO_ADDR_COMPENSATION];
         bool dac_was_on = chans[i].powered;
-        apply_nrx2(chans, i, val, old_val, gb->is_cgb_mode);
+        uint32_t d = s_replay_active
+                         ? s_apu_next_tick_dist
+                         : (s_apu_live_next_tick ? s_apu_live_next_tick - apu_count : UINT32_MAX);
+        bool tick_at_write =
+            s_replay_active ? s_apu_tick_at_write : s_apu_live_last_tick == apu_count;
+        apply_nrx2(chans, i, val, reg_old, gb->is_cgb_mode, d >= 1 && d <= 4, tick_at_write);
         if (dac_was_on && !chans[i].powered && chans[i].enabled)
             chan_enable(audio, i, 0);
     }
@@ -1759,6 +1792,8 @@ void audio_reset(audio_data* audio)
     s_apu_resume_offset = 0;
     s_apu_replay_overflow = false;
     s_apu_pending_frames = 0;
+    s_apu_live_last_tick = 0;
+    s_apu_live_next_tick = 0;
     s_apu_recording = false;
     s_replay_checkpoint.valid = false;
 
@@ -2291,6 +2326,8 @@ __shell int audio_replay_pending_frames(void)
  * core at the end of gb_run_frame with the frame's final apu_count. */
 __shell void audio_note_frame_end(audio_data* audio, uint32_t apu_count)
 {
+    s_apu_live_last_tick = s_apu_live_last_tick ? s_apu_live_last_tick - apu_count : 0;
+    s_apu_live_next_tick = s_apu_live_next_tick ? s_apu_live_next_tick - apu_count : 0;
     /* A frame boundary outlives any pending sweep switch-off. */
     if (audio->ch1_sweep_off_pending)
     {
@@ -2445,7 +2482,14 @@ __shell static int replay_event_span(
 
                 if (a == nrx2)
                 {
-                    apply_nrx2(&shadow, 0, s_apu_events[i].val, last_nrx2, gb->is_cgb_mode);
+                    s_apu_next_tick_dist = apu_next_tick_dist(i, span_end);
+                    s_apu_tick_at_write =
+                        i > 0 && s_apu_events[i - 1].addr == APU_TICK_ADDR &&
+                        s_apu_events[i - 1].apu_count == s_apu_events[i].apu_count;
+                    apply_nrx2(
+                        &shadow, 0, s_apu_events[i].val, last_nrx2, gb->is_cgb_mode,
+                        s_apu_next_tick_dist >= 1 && s_apu_next_tick_dist <= 4, s_apu_tick_at_write
+                    );
                     last_nrx2 = s_apu_events[i].val;
                 }
                 else if (s_apu_events[i].val & 0x80)
@@ -2512,6 +2556,9 @@ __shell static int replay_event_span(
         if (s_ch3_cursor_valid)
             ch3_cursor_advance(audio, s_apu_events[i].apu_count);
 
+        s_apu_next_tick_dist = apu_next_tick_dist(i, span_end);
+        s_apu_tick_at_write = i > 0 && s_apu_events[i - 1].addr == APU_TICK_ADDR &&
+                              s_apu_events[i - 1].apu_count == s_apu_events[i].apu_count;
         audio_write(audio, s_apu_events[i].addr, s_apu_events[i].val, s_apu_events[i].apu_count);
 
         // NR52 power-on: restore the phase captured at emulation time.
