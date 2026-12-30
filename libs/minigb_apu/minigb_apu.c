@@ -52,8 +52,9 @@ void audio_set_skip_mask(uint8_t m)
     s_audio_skip_mask = m;
 }
 
-/* Event-stream sentinel; never reaches audio_write. */
+/* Event-stream sentinels; neither reaches audio_write. */
 #define APU_FRAME_END_ADDR 0xFFFF
+#define APU_TICK_ADDR 0xFFFE
 
 /* Persistent: restarting per call drops the fraction (sequencer at 478 Hz). */
 static uint16_t s_apu_tick_left;       // samples until next tick; 0 = uninitialized
@@ -281,6 +282,22 @@ static inline __attribute__((always_inline)) void ch1_sweep_off(
 
 __shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
 {
+    /* Recorded as events so the replay orders ticks against writes exactly. */
+    if (tick_time != APU_TICK_UNTIMED && s_apu_recording && !s_replay_active &&
+        preferences_sound_mode == 2 && preferences_uncap_fps == 0)
+    {
+        if (s_apu_event_count < APU_EVENT_CAP)
+        {
+            s_apu_events[s_apu_event_count].apu_count = tick_time;
+            s_apu_events[s_apu_event_count].addr = APU_TICK_ADDR;
+            s_apu_events[s_apu_event_count].val = 0;
+            s_apu_events[s_apu_event_count].div_step = 0;
+            s_apu_event_count++;
+        }
+        else
+            s_apu_replay_overflow = true;
+    }
+
     // Frame sequencer stops while the APU is powered off.
     if ((audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] & 0x80) == 0)
         return;
@@ -1141,7 +1158,6 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
 
     // DMG wave RAM corruption on retrigger: must capture before chan_enable.
     bool wave_was_active = (i == 2) && c->enabled;
-    bool was_enabled = c->enabled;
 
     // Digital-zero surpression on first start only (not re-trigger).
     // Must check c->enabled before chan_enable sets it to 1. Accurate mode only.
@@ -1177,12 +1193,6 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
         if (c->env.step > 0)
         {
             c->env_divider = c->env.step;
-            if (preferences_sound_mode == 2 && s_replay_active)
-            {
-                uint8_t next_step = (audio->div_apu_step + 1) & 7;
-                if (next_step == 7)
-                    c->env_divider++;
-            }
         }
         else
         {
@@ -1202,12 +1212,6 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
 
         c->sweep.enabled = (c->sweep.rate != 0) || (c->sweep.shift != 0);
         c->sweep.divider = c->sweep.rate ? c->sweep.rate : 8;
-        if (preferences_sound_mode == 2 && s_replay_active && c->sweep.rate > 0)
-        {
-            uint8_t next_step = (audio->div_apu_step + 1) & 7;
-            if (next_step == 2 || next_step == 6)
-                c->sweep.divider++;
-        }
 
         c->sweep.counter = 0;
         c->sweep.did_subtract = false;
@@ -2359,14 +2363,22 @@ __shell void audio_note_frame_end(audio_data* audio, uint32_t apu_count)
  * (span_end if the whole span was consumed); the caller holds the remainder
  * for the next call via s_apu_resume_event / s_apu_resume_offset.
  */
+static inline __attribute__((always_inline)) void render_samples(
+    audio_data* audio, int16_t* left, int16_t* right, int n, const uint16_t* wave_gain,
+    const uint16_t* sq0_gain, const uint16_t* sq1_gain
+)
+{
+    APU_GEN_WV(update_wave, audio, left, right, n, wave_gain);
+    APU_GEN_SQ(update_square, audio, left, right, 0, n, sq0_gain);
+    APU_GEN_SQ(update_square, audio, left, right, 1, n, sq1_gain);
+    APU_GEN_NZ(update_noise, audio, left, right, n);
+}
+
 __shell static int replay_event_span(
     audio_data* restrict audio, int16_t* left, int16_t* right, int span_start, int span_end,
     int frame_samples, int sample_rate, int start_offset
 )
 {
-    int samples_per_tick = sample_rate / 512;
-    int samples_per_tick_rem = sample_rate % 512;
-    int tick_accum = 0;
     int offset = 0;
 
     const uint32_t start_q16 = (uint32_t)start_offset << 16;
@@ -2520,41 +2532,17 @@ __shell static int replay_event_span(
 
         if (seg > 0)
         {
-            int generated = 0;
-            while (generated < seg)
-            {
-                int chunk = samples_per_tick;
-                tick_accum += samples_per_tick_rem;
-                if (tick_accum >= 512)
-                {
-                    tick_accum -= 512;
-                    chunk++;
-                }
-                if (generated + chunk > seg)
-                    chunk = seg - generated;
-
-                APU_GEN_WV(
-                    update_wave, audio, left + offset + generated, right + offset + generated,
-                    chunk, ch3_gain ? ch3_gain + offset + generated : NULL
-                );
-                APU_GEN_SQ(
-                    update_square, audio, left + offset + generated, right + offset + generated, 0,
-                    chunk, sq_gain[0] ? sq_gain[0] + offset + generated : NULL
-                );
-                APU_GEN_SQ(
-                    update_square, audio, left + offset + generated, right + offset + generated, 1,
-                    chunk, sq_gain[1] ? sq_gain[1] + offset + generated : NULL
-                );
-                APU_GEN_NZ(
-                    update_noise, audio, left + offset + generated, right + offset + generated,
-                    chunk
-                );
-
-                generated += chunk;
-
-                apu_div_tick_sched_advance(audio, chunk, sample_rate);
-            }
+            render_samples(
+                audio, left + offset, right + offset, seg, ch3_gain ? ch3_gain + offset : NULL,
+                sq_gain[0] ? sq_gain[0] + offset : NULL, sq_gain[1] ? sq_gain[1] + offset : NULL
+            );
             offset += seg;
+        }
+
+        if (s_apu_events[i].addr == APU_TICK_ADDR)
+        {
+            audio_div_apu_tick(audio, s_apu_events[i].apu_count);
+            continue;
         }
 
         if (s_ch3_cursor_valid)
@@ -2582,39 +2570,10 @@ __shell static int replay_event_span(
     int rem = frame_samples - offset;
     if (rem > 0)
     {
-        int generated = 0;
-        while (generated < rem)
-        {
-            int chunk = samples_per_tick;
-            tick_accum += samples_per_tick_rem;
-            if (tick_accum >= 512)
-            {
-                tick_accum -= 512;
-                chunk++;
-            }
-            if (generated + chunk > rem)
-                chunk = rem - generated;
-
-            APU_GEN_WV(
-                update_wave, audio, left + offset + generated, right + offset + generated, chunk,
-                ch3_gain ? ch3_gain + offset + generated : NULL
-            );
-            APU_GEN_SQ(
-                update_square, audio, left + offset + generated, right + offset + generated, 0,
-                chunk, sq_gain[0] ? sq_gain[0] + offset + generated : NULL
-            );
-            APU_GEN_SQ(
-                update_square, audio, left + offset + generated, right + offset + generated, 1,
-                chunk, sq_gain[1] ? sq_gain[1] + offset + generated : NULL
-            );
-            APU_GEN_NZ(
-                update_noise, audio, left + offset + generated, right + offset + generated, chunk
-            );
-
-            generated += chunk;
-
-            apu_div_tick_sched_advance(audio, chunk, sample_rate);
-        }
+        render_samples(
+            audio, left + offset, right + offset, rem, ch3_gain ? ch3_gain + offset : NULL,
+            sq_gain[0] ? sq_gain[0] + offset : NULL, sq_gain[1] ? sq_gain[1] + offset : NULL
+        );
         offset += rem;
     }
 
@@ -2822,10 +2781,7 @@ __shell void audio_generate_accurate(
         if (generated + chunk > len)
             chunk = len - generated;
 
-        APU_GEN_WV(update_wave, audio, left + generated, right + generated, chunk, NULL);
-        APU_GEN_SQ(update_square, audio, left + generated, right + generated, 0, chunk, NULL);
-        APU_GEN_SQ(update_square, audio, left + generated, right + generated, 1, chunk, NULL);
-        APU_GEN_NZ(update_noise, audio, left + generated, right + generated, chunk);
+        render_samples(audio, left + generated, right + generated, chunk, NULL, NULL, NULL);
 
         generated += chunk;
 
