@@ -2719,12 +2719,6 @@ static inline void pgb_apu_catchup(gb_s* gb)
     gb->counter.div_count = avail % div_threshold;
     pgb_div_write_offset = pgb_write_cycle;
     uint32_t inc_time = gb->counter.apu_count + t - gb->counter.div_count;
-    /* The replay re-syncs to this step at frame end. */
-    if (preferences_sound_mode == 2)
-    {
-        uint8_t div_apu_mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
-        __apu_div_step_track(old_div, n, div_apu_mask);
-    }
 #if PGB_IS_CGB
     if (gb->cgb_fast_mode_active)
         __apu_div_tick_detect(&gb->audio, old_div, n, 0x20u, inc_time, div_threshold);
@@ -4354,8 +4348,6 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
             bool old_input =
                 gb->gb_reg.tac_enable && ((counter_at_write >> gb->gb_reg.tac_input_bit) & 0x01);
             uint8_t div_apu_mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
-            if (preferences_sound_mode == 2)
-                __apu_div_step_write(gb->gb_reg.DIV, div_apu_mask);
             if (pgb_apu_live_ticks() && (gb->gb_reg.DIV & div_apu_mask))
                 audio_div_apu_tick(
                     &gb->audio, gb->counter.apu_count + pgb_scale_batch_t(gb, pgb_write_cycle)

@@ -2581,8 +2581,6 @@ done_instr_timing:
 
                 if ((((unsigned)old_div + div_inc) >> 6) != ((unsigned)old_div >> 6))
                 {
-                    if (preferences_sound_mode == 2)
-                        __apu_div_step_track(old_div, div_inc, 0x20u);
                     if (pgb_apu_live_ticks())
                         __apu_div_tick_detect(
                             &gb->audio, old_div, div_inc, 0x20u,
@@ -2601,8 +2599,6 @@ done_instr_timing:
 
                 if ((((unsigned)old_div + div_inc) >> 5) != ((unsigned)old_div >> 5))
                 {
-                    if (preferences_sound_mode == 2)
-                        __apu_div_step_track(old_div, div_inc, 0x10u);
                     if (pgb_apu_live_ticks())
                         __apu_div_tick_detect(
                             &gb->audio, old_div, div_inc, 0x10u,

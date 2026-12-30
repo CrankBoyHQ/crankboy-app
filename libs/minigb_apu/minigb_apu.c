@@ -402,7 +402,8 @@ __shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
     if (step == 2 || step == 6)
     {
         chan* c0 = chans + 0;
-        if (c0->enabled && c0->sweep.enabled)
+        if (c0->enabled && c0->sweep.enabled &&
+            !(tick_time != APU_TICK_UNTIMED && (uint32_t)(tick_time - c0->sweep.counter) <= 4))
         {
             c0->sweep.divider--;
             if (c0->sweep.divider == 0)
@@ -1213,7 +1214,7 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
         c->sweep.enabled = (c->sweep.rate != 0) || (c->sweep.shift != 0);
         c->sweep.divider = c->sweep.rate ? c->sweep.rate : 8;
 
-        c->sweep.counter = 0;
+        c->sweep.counter = apu_count;
         c->sweep.did_subtract = false;
 
         if (c->sweep.shift > 0)
@@ -1805,46 +1806,10 @@ static uint16_t apu_div_substep_samples(const audio_data* audio, int sample_rate
     return (uint16_t)samples;
 }
 
-/* Emulator-side frame-sequencer step (DIV falling edges mod 8); captured into
- * the frame-end sentinel so the replay re-anchors its div_apu_step. */
-static uint8_t s_emu_div_step;
-
-__shell void __apu_div_step_track(uint8_t old_div, uint8_t inc, unsigned mask)
-{
-    while (inc--)
-    {
-        old_div++;
-        if ((old_div & mask) == 0 && ((old_div - 1) & mask) != 0)
-            s_emu_div_step = (s_emu_div_step + 1) & 7;
-    }
-}
-
-/* Count the falling edge when a DIV write (0xFF04) resets the register. */
-__shell void __apu_div_step_write(uint8_t old_div, unsigned mask)
-{
-    if (old_div & mask)
-        s_emu_div_step = (s_emu_div_step + 1) & 7;
-}
-
-__shell uint8_t audio_emu_div_step(void)
-{
-    return s_emu_div_step;
-}
-
-/* Re-sync the step from DIV (boot/resume). Double-speed wrap parity is assumed 0. */
-__shell void audio_emu_div_step_sync(const audio_data* audio)
-{
-    const gb_s* gb = (const gb_s*)((const uint8_t*)audio - offsetof(gb_s, audio));
-    uint32_t reg_div16 =
-        ((uint32_t)gb->gb_reg.DIV << (gb->cgb_fast_mode_active ? 7 : 8)) | gb->counter.div_count;
-    s_emu_div_step = (uint8_t)((reg_div16 >> 13) & 7);
-}
-
 void audio_start_recording(audio_data* audio)
 {
     s_apu_recording = true;
 
-    audio_emu_div_step_sync(audio);
     s_apu_tick_rem_accum = 0;
     s_apu_tick_left = apu_div_substep_samples(audio, get_audio_sample_rate());
 }
@@ -1854,7 +1819,6 @@ void audio_reset_replay_state(audio_data* audio)
     s_apu_event_count = 0;
     s_replay_gb_valid = false;
     s_ch3_cursor_valid = false;
-    audio_emu_div_step_sync(audio);
     s_apu_tick_rem_accum = 0;
     s_apu_tick_left = apu_div_substep_samples(audio, get_audio_sample_rate());
     s_apu_resume_event = -1;
@@ -2343,7 +2307,7 @@ __shell void audio_note_frame_end(audio_data* audio, uint32_t apu_count)
             s_apu_events[s_apu_event_count].apu_count = apu_count;
             s_apu_events[s_apu_event_count].addr = APU_FRAME_END_ADDR;
             /* val = step, div_step = samples until next tick. */
-            s_apu_events[s_apu_event_count].val = audio_emu_div_step();
+            s_apu_events[s_apu_event_count].val = audio->div_apu_step;
             s_apu_events[s_apu_event_count].div_step =
                 (uint8_t)apu_div_substep_samples(audio, get_audio_sample_rate());
             s_apu_event_count++;
