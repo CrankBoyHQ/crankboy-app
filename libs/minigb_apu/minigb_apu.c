@@ -17,8 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define audio_mem(audio) \
-    ((uint8_t*)((void*)audio - offsetof(gb_s, audio) + offsetof(gb_s, hram) + 0x10))
+#define audio_mem(a) ((uint8_t*)((void*)(a) - offsetof(gb_s, audio) + offsetof(gb_s, hram) + 0x10))
 
 #define DMG_CLOCK_FREQ_U ((unsigned)DMG_CLOCK_FREQ)
 
@@ -94,6 +93,20 @@ static int s_apu_pending_frames;
  * synced from live state whenever the batch drains. */
 static uint8_t s_replay_wave[16];
 static uint8_t* s_wave_render_src;  // NULL = live audio_mem
+
+/* Replay working copy; kept out of DTCM, where it slows the sample renderers. */
+static gb_s s_replay_gb;
+static bool s_replay_gb_valid;
+
+static bool s_apu_recording;
+static bool s_replay_active;
+static struct
+{
+    chan chans[4];
+    uint8_t div_apu_step;
+    bool skip_apu_tick;
+    bool valid;
+} s_replay_checkpoint;
 
 static inline __attribute__((always_inline)) int get_audio_sample_rate(void);
 
@@ -1182,7 +1195,7 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
         if (c->env.step > 0)
         {
             c->env_divider = c->env.step;
-            if (preferences_sound_mode == 2 && !audio->pre_frame_valid)
+            if (preferences_sound_mode == 2 && s_replay_active)
             {
                 uint8_t next_step = (audio->div_apu_step + 1) & 7;
                 if (next_step == 7)
@@ -1207,7 +1220,7 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
 
         c->sweep.enabled = (c->sweep.rate != 0) || (c->sweep.shift != 0);
         c->sweep.divider = c->sweep.rate ? c->sweep.rate : 8;
-        if (preferences_sound_mode == 2 && !audio->pre_frame_valid && c->sweep.rate > 0)
+        if (preferences_sound_mode == 2 && s_replay_active && c->sweep.rate > 0)
         {
             uint8_t next_step = (audio->div_apu_step + 1) & 7;
             if (next_step == 2 || next_step == 6)
@@ -1402,7 +1415,8 @@ __apu_write void audio_write(
     /* No recording under turbo (uncap fps): generation can never keep up
      * with unthrottled emulation; the batch would only overflow. Live state
      * application continues, and generation falls through to live render. */
-    if (audio->pre_frame_valid && preferences_sound_mode == 2 && preferences_uncap_fps == 0)
+    if (s_apu_recording && !s_replay_active && preferences_sound_mode == 2 &&
+        preferences_uncap_fps == 0)
     {
         if (s_apu_event_count < APU_EVENT_CAP)
         {
@@ -1470,8 +1484,8 @@ __apu_write void audio_write(
 
             /* Capture the phase for replay (replay re-runs audio_write with
              * post-frame DIV). Store it in the just-logged event. */
-            if (audio->pre_frame_valid && preferences_sound_mode == 2 && s_apu_event_count > 0 &&
-                s_apu_events[s_apu_event_count - 1].addr == 0xFF26)
+            if (s_apu_recording && !s_replay_active && preferences_sound_mode == 2 &&
+                s_apu_event_count > 0 && s_apu_events[s_apu_event_count - 1].addr == 0xFF26)
                 s_apu_events[s_apu_event_count - 1].div_step =
                     (audio->div_apu_step & APU_EVENT_PHASE_MASK) | APU_EVENT_PHASE_VALID |
                     (audio->skip_next_apu_tick ? APU_EVENT_PHASE_SKIP : 0);
@@ -1739,6 +1753,7 @@ __apu_write void audio_write(
 
 void audio_reset(audio_data* audio)
 {
+    s_replay_gb_valid = false;
     chan* chans = audio->chans;
 
     memset(chans, 0, 4 * sizeof(chan));
@@ -1766,7 +1781,8 @@ void audio_reset(audio_data* audio)
     s_apu_resume_offset = 0;
     s_apu_replay_overflow = false;
     s_apu_pending_frames = 0;
-    audio->pre_frame_valid = false;
+    s_apu_recording = false;
+    s_replay_checkpoint.valid = false;
 
     // Zero the audio registers so the core's writes
     // (incl. NR52 power-on) are deterministic across launches.
@@ -1847,12 +1863,9 @@ __shell void audio_emu_div_step_sync(const audio_data* audio)
     s_emu_div_step = (uint8_t)((reg_div16 >> 13) & 7);
 }
 
-void audio_reset_snapshot(audio_data* audio)
+void audio_start_recording(audio_data* audio)
 {
-    memcpy(audio->pre_frame_chans, audio->chans, sizeof(audio->pre_frame_chans));
-    audio->pre_frame_div_apu_step = audio->div_apu_step;
-    audio->pre_frame_skip_apu_tick = audio->skip_next_apu_tick;
-    audio->pre_frame_valid = true;
+    s_apu_recording = true;
 
     audio_emu_div_step_sync(audio);
     s_apu_tick_rem_accum = 0;
@@ -1862,6 +1875,7 @@ void audio_reset_snapshot(audio_data* audio)
 void audio_reset_replay_state(audio_data* audio)
 {
     s_apu_event_count = 0;
+    s_replay_gb_valid = false;
     s_ch3_cursor_valid = false;
     audio_emu_div_step_sync(audio);
     s_apu_tick_rem_accum = 0;
@@ -1874,7 +1888,8 @@ void audio_reset_replay_state(audio_data* audio)
     memcpy(
         s_replay_wave, audio_mem(audio) + (0xFF30 - AUDIO_ADDR_COMPENSATION), sizeof(s_replay_wave)
     );
-    audio->pre_frame_valid = false;
+    s_apu_recording = false;
+    s_replay_checkpoint.valid = false;
 }
 
 // completely disables audio subsystem, important for multithreading reasons
@@ -2347,7 +2362,8 @@ __shell void audio_note_frame_end(audio_data* audio, uint32_t apu_count)
     }
 
     /* No recording under turbo (uncap fps): see audio_write. */
-    if (audio->pre_frame_valid && preferences_sound_mode == 2 && preferences_uncap_fps == 0)
+    if (s_apu_recording && !s_replay_active && preferences_sound_mode == 2 &&
+        preferences_uncap_fps == 0)
     {
         if (s_apu_event_count < APU_EVENT_CAP)
         {
@@ -2646,37 +2662,47 @@ __shell static int replay_event_span(
 }
 
 __shell void audio_generate_accurate(
-    audio_data* restrict audio, int16_t* left, int16_t* right, int len
+    audio_data* restrict live, int16_t* left, int16_t* right, int len
 )
 {
-    /* The replay uses the live state as its working copy; restored at the end. */
-    static chan s_live_chans[4];
-    static uint8_t s_live_regs[0x30];
-    const uint8_t live_step = audio->div_apu_step;
-    const bool live_skip = audio->skip_next_apu_tick;
-    const bool live_pending = audio->ch1_sweep_off_pending;
-    memcpy(s_live_chans, audio->chans, sizeof(s_live_chans));
-    memcpy(s_live_regs, audio_mem(audio), sizeof(s_live_regs));
+    audio_data* restrict audio;
+
+    if (preferences_uncap_fps == 0)
+    {
+        if (!s_replay_gb_valid)
+        {
+            gb_s* const lgb = (gb_s*)((uint8_t*)live - offsetof(gb_s, audio));
+            memcpy(&s_replay_gb.audio, live, sizeof(s_replay_gb.audio));
+            memcpy(s_replay_gb.hram + 0x10, audio_mem(live), 0x30);
+            memcpy(s_replay_wave, s_replay_gb.hram + 0x30, sizeof(s_replay_wave));
+            s_replay_gb.is_cgb_mode = lgb->is_cgb_mode;
+            s_replay_gb.cgb_fast_mode_active = lgb->cgb_fast_mode_active;
+            s_apu_recording = true;
+            s_replay_gb_valid = true;
+            s_replay_checkpoint.valid = false;
+        }
+        gb_s* const rgb = &s_replay_gb;
+        rgb->cpu_reg.pc = ((gb_s*)((uint8_t*)live - offsetof(gb_s, audio)))->cpu_reg.pc;
+        audio = &rgb->audio;
+    }
+    else
+    {
+        audio = live;
+    }
 
     if (s_apu_event_count)
     {
         int sample_rate = get_audio_sample_rate();
 
-        if (audio->pre_frame_valid)
+        if (s_replay_checkpoint.valid)
         {
-            memcpy(audio->chans, audio->pre_frame_chans, sizeof(audio->chans));
-            audio->div_apu_step = audio->pre_frame_div_apu_step;
-            audio->skip_next_apu_tick = audio->pre_frame_skip_apu_tick;
-
-            /* NR52 status and a pending switch-off follow the restored channels. */
-            audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] =
-                (audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] & 0x80) |
-                (audio->chans[0].enabled ? 1 : 0) | (audio->chans[1].enabled ? 2 : 0) |
-                (audio->chans[2].enabled ? 4 : 0) | (audio->chans[3].enabled ? 8 : 0);
+            memcpy(audio->chans, s_replay_checkpoint.chans, sizeof(audio->chans));
+            audio->div_apu_step = s_replay_checkpoint.div_apu_step;
+            audio->skip_next_apu_tick = s_replay_checkpoint.skip_apu_tick;
             audio->ch1_sweep_off_pending = false;
         }
 
-        audio->pre_frame_valid = false;
+        s_replay_active = true;
 
         /* Split the batch at frame boundaries: the CPU core appends a sentinel
          * (APU_FRAME_END_ADDR) at every frame's end. Multi-frame batches occur
@@ -2828,6 +2854,7 @@ __shell void audio_generate_accurate(
             s_apu_resume_event = 0;
         }
     }
+    s_replay_active = false;
 
     int sample_rate = get_audio_sample_rate();
     int samples_per_tick = sample_rate / 512;
@@ -2857,14 +2884,8 @@ __shell void audio_generate_accurate(
         apu_div_tick_sched_advance(audio, chunk, sample_rate);
     }
 
-    memcpy(audio->pre_frame_chans, audio->chans, sizeof(audio->pre_frame_chans));
-    audio->pre_frame_div_apu_step = audio->div_apu_step;
-    audio->pre_frame_skip_apu_tick = audio->skip_next_apu_tick;
-    audio->pre_frame_valid = true;
-
-    memcpy(audio->chans, s_live_chans, sizeof(s_live_chans));
-    memcpy(audio_mem(audio), s_live_regs, sizeof(s_live_regs));
-    audio->div_apu_step = live_step;
-    audio->skip_next_apu_tick = live_skip;
-    audio->ch1_sweep_off_pending = live_pending;
+    memcpy(s_replay_checkpoint.chans, audio->chans, sizeof(s_replay_checkpoint.chans));
+    s_replay_checkpoint.div_apu_step = audio->div_apu_step;
+    s_replay_checkpoint.skip_apu_tick = audio->skip_next_apu_tick;
+    s_replay_checkpoint.valid = true;
 }

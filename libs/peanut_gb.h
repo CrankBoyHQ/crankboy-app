@@ -5129,8 +5129,8 @@ __section__(".rare") void gb_reset(gb_s* gb, bool cgb_mode)
     gb->counter.serial_count = 0;
     gb->counter.lcd_off_count = 0;
 
-    /* Seed the replay snapshot now that the register values are final. */
-    audio_reset_snapshot(&gb->audio);
+    /* Starts after the register writes so they aren't replayed. */
+    audio_start_recording(&gb->audio);
 
     gb->printer_stub_state = 0;
     gb->printer_data_len = 0;

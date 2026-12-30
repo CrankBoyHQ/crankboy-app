@@ -242,7 +242,6 @@ struct PGB_VERSIONED(audio_data)
 {
     int vol_l : 4;
     int vol_r : 4;
-    uint8_t* audio_mem;
     struct PGB_VERSIONED(chan) chans[4];
 
     /* DIV-APU frame sequencer step (0-7). Clocked at 512 Hz by DIV bit 4
@@ -255,12 +254,6 @@ struct PGB_VERSIONED(audio_data)
 
     bool ch1_sweep_off_pending : 1;
     uint32_t ch1_sweep_off_at;
-
-    /* Pre-frame channel snapshot for event replay. */
-    struct PGB_VERSIONED(chan) pre_frame_chans[4];
-    uint8_t pre_frame_div_apu_step;
-    bool pre_frame_skip_apu_tick;
-    bool pre_frame_valid;
 
 #if TARGET_PLAYDATE
     int32_t capacitor_l;
@@ -863,9 +856,6 @@ char* savestate_upgrade_to_v7(char** out, size_t* out_size, char* in, size_t in_
     for (int ch = 0; ch < 4; ch++)
     {
         mig_chan_v6_to_v7(&v7_gb->audio.chans[ch], &v6_gb->audio.chans[ch]);
-        mig_chan_v6_to_v7(
-            &v7_gb->audio.pre_frame_chans[ch], &v6_gb->audio.pre_frame_chans[ch]
-        );
     }
 
     v7_gb->audio.vol_l = v6_gb->audio.vol_l;
@@ -875,11 +865,9 @@ char* savestate_upgrade_to_v7(char** out, size_t* out_size, char* in, size_t in_
     v7_gb->audio.ch1_sweep_off_pending = false;
     v7_gb->audio.ch1_sweep_off_at = 0;
     memcpy(
-        &v7_gb->audio.pre_frame_div_apu_step, &v6_gb->audio.pre_frame_div_apu_step,
-        sizeof(struct audio_data_v6) - offsetof(struct audio_data_v6, pre_frame_div_apu_step)
+        &v7_gb->audio.capacitor_l, &v6_gb->audio.capacitor_l,
+        sizeof(struct audio_data_v6) - offsetof(struct audio_data_v6, capacitor_l)
     );
-
-    v7_gb->audio.audio_mem = NULL;
 
     /* New in v7: the v6 bytes in their place belong to other fields,
      * so we start from the fresh-init neutral values. */
