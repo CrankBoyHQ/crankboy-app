@@ -2579,13 +2579,17 @@ done_instr_timing:
                 gb->gb_reg.DIV += div_inc;
                 gb->counter.div_count &= 0x7F;
 
-                if (preferences_sound_mode == 1)
-                    __apu_div_tick_detect(
-                        &gb->audio, old_div, div_inc, 0x20u,
-                        gb->counter.apu_count + inst_cycles - gb->counter.div_count, div_threshold
-                    );
-                else if (preferences_sound_mode == 2)
-                    __apu_div_step_track(old_div, div_inc, 0x20u);
+                if ((((unsigned)old_div + div_inc) >> 6) != ((unsigned)old_div >> 6))
+                {
+                    if (preferences_sound_mode == 2)
+                        __apu_div_step_track(old_div, div_inc, 0x20u);
+                    if (pgb_apu_live_ticks())
+                        __apu_div_tick_detect(
+                            &gb->audio, old_div, div_inc, 0x20u,
+                            gb->counter.apu_count + inst_cycles - gb->counter.div_count,
+                            div_threshold
+                        );
+                }
             }
             else
 #endif
@@ -2595,13 +2599,17 @@ done_instr_timing:
                 gb->gb_reg.DIV += div_inc;
                 gb->counter.div_count &= 0xFF;
 
-                if (preferences_sound_mode == 1)
-                    __apu_div_tick_detect(
-                        &gb->audio, old_div, div_inc, 0x10u,
-                        gb->counter.apu_count + inst_cycles - gb->counter.div_count, div_threshold
-                    );
-                else if (preferences_sound_mode == 2)
-                    __apu_div_step_track(old_div, div_inc, 0x10u);
+                if ((((unsigned)old_div + div_inc) >> 5) != ((unsigned)old_div >> 5))
+                {
+                    if (preferences_sound_mode == 2)
+                        __apu_div_step_track(old_div, div_inc, 0x10u);
+                    if (pgb_apu_live_ticks())
+                        __apu_div_tick_detect(
+                            &gb->audio, old_div, div_inc, 0x10u,
+                            gb->counter.apu_count + inst_cycles - gb->counter.div_count,
+                            div_threshold
+                        );
+                }
             }
         }
 

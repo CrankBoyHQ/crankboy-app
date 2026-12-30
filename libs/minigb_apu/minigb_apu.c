@@ -1182,7 +1182,7 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
         if (c->env.step > 0)
         {
             c->env_divider = c->env.step;
-            if (preferences_sound_mode == 2)
+            if (preferences_sound_mode == 2 && !audio->pre_frame_valid)
             {
                 uint8_t next_step = (audio->div_apu_step + 1) & 7;
                 if (next_step == 7)
@@ -1207,7 +1207,7 @@ __apu_write static void chan_trigger(audio_data* restrict audio, uint_fast8_t i,
 
         c->sweep.enabled = (c->sweep.rate != 0) || (c->sweep.shift != 0);
         c->sweep.divider = c->sweep.rate ? c->sweep.rate : 8;
-        if (preferences_sound_mode == 2 && c->sweep.rate > 0)
+        if (preferences_sound_mode == 2 && !audio->pre_frame_valid && c->sweep.rate > 0)
         {
             uint8_t next_step = (audio->div_apu_step + 1) & 7;
             if (next_step == 2 || next_step == 6)
@@ -2649,6 +2649,15 @@ __shell void audio_generate_accurate(
     audio_data* restrict audio, int16_t* left, int16_t* right, int len
 )
 {
+    /* The replay uses the live state as its working copy; restored at the end. */
+    static chan s_live_chans[4];
+    static uint8_t s_live_regs[0x30];
+    const uint8_t live_step = audio->div_apu_step;
+    const bool live_skip = audio->skip_next_apu_tick;
+    const bool live_pending = audio->ch1_sweep_off_pending;
+    memcpy(s_live_chans, audio->chans, sizeof(s_live_chans));
+    memcpy(s_live_regs, audio_mem(audio), sizeof(s_live_regs));
+
     if (s_apu_event_count)
     {
         int sample_rate = get_audio_sample_rate();
@@ -2658,6 +2667,13 @@ __shell void audio_generate_accurate(
             memcpy(audio->chans, audio->pre_frame_chans, sizeof(audio->chans));
             audio->div_apu_step = audio->pre_frame_div_apu_step;
             audio->skip_next_apu_tick = audio->pre_frame_skip_apu_tick;
+
+            /* NR52 status and a pending switch-off follow the restored channels. */
+            audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] =
+                (audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] & 0x80) |
+                (audio->chans[0].enabled ? 1 : 0) | (audio->chans[1].enabled ? 2 : 0) |
+                (audio->chans[2].enabled ? 4 : 0) | (audio->chans[3].enabled ? 8 : 0);
+            audio->ch1_sweep_off_pending = false;
         }
 
         audio->pre_frame_valid = false;
@@ -2845,4 +2861,10 @@ __shell void audio_generate_accurate(
     audio->pre_frame_div_apu_step = audio->div_apu_step;
     audio->pre_frame_skip_apu_tick = audio->skip_next_apu_tick;
     audio->pre_frame_valid = true;
+
+    memcpy(audio->chans, s_live_chans, sizeof(s_live_chans));
+    memcpy(audio_mem(audio), s_live_regs, sizeof(s_live_regs));
+    audio->div_apu_step = live_step;
+    audio->skip_next_apu_tick = live_skip;
+    audio->ch1_sweep_off_pending = live_pending;
 }

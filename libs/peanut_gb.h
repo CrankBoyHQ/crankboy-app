@@ -2687,14 +2687,19 @@ static inline __attribute__((always_inline)) unsigned pgb_scale_batch_t(gb_s* gb
 
 __shell static uint16_t pgb_tima_commit_upto(gb_s* gb);
 
+static inline __attribute__((always_inline)) bool pgb_apu_live_ticks(void)
+{
+    return preferences_sound_mode == 1 || preferences_sound_mode == 2;
+}
+
 /**
- * Fast mode only: run pending DIV-APU crossings up to the access instant
+ * Run pending DIV-APU crossings up to the access instant
  * (the batch tail fires late). Repeats within a batch are fine: only the
  * cycles since the batch's last rebase point are pending.
  */
 static inline void pgb_apu_catchup(gb_s* gb)
 {
-    if (preferences_sound_mode != 1)
+    if (!pgb_apu_live_ticks())
         return;
     uint16_t div_threshold = DIV_CYCLES;
 #if PGB_IS_CGB
@@ -2714,6 +2719,12 @@ static inline void pgb_apu_catchup(gb_s* gb)
     gb->counter.div_count = avail % div_threshold;
     pgb_div_write_offset = pgb_write_cycle;
     uint32_t inc_time = gb->counter.apu_count + t - gb->counter.div_count;
+    /* The replay re-syncs to this step at frame end. */
+    if (preferences_sound_mode == 2)
+    {
+        uint8_t div_apu_mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
+        __apu_div_step_track(old_div, n, div_apu_mask);
+    }
 #if PGB_IS_CGB
     if (gb->cgb_fast_mode_active)
         __apu_div_tick_detect(&gb->audio, old_div, n, 0x20u, inc_time, div_threshold);
@@ -4342,19 +4353,13 @@ __shell void __gb_write_full(gb_s* gb, const uint_fast16_t addr, const uint8_t v
             counter_at_write += pgb_write_cycle - pgb_div_write_offset;
             bool old_input =
                 gb->gb_reg.tac_enable && ((counter_at_write >> gb->gb_reg.tac_input_bit) & 0x01);
-            if (preferences_sound_mode == 1)
-            {
-                uint8_t div_apu_mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
-                if (gb->gb_reg.DIV & div_apu_mask)
-                    audio_div_apu_tick(
-                        &gb->audio, gb->counter.apu_count + pgb_scale_batch_t(gb, pgb_write_cycle)
-                    );
-            }
-            else if (preferences_sound_mode == 2)
-            {
-                uint8_t div_apu_mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
+            uint8_t div_apu_mask = gb->cgb_fast_mode_active ? 0x20 : 0x10;
+            if (preferences_sound_mode == 2)
                 __apu_div_step_write(gb->gb_reg.DIV, div_apu_mask);
-            }
+            if (pgb_apu_live_ticks() && (gb->gb_reg.DIV & div_apu_mask))
+                audio_div_apu_tick(
+                    &gb->audio, gb->counter.apu_count + pgb_scale_batch_t(gb, pgb_write_cycle)
+                );
             gb->gb_reg.DIV = 0x00;
             gb->counter.div_count = 0;
             gb->counter.tima_count = 0;
