@@ -876,10 +876,14 @@ char* savestate_upgrade_to_v7(char** out, size_t* out_size, char* in, size_t in_
     v7_gb->audio.skip_next_apu_tick = v6_gb->audio.skip_next_apu_tick;
     v7_gb->audio.ch1_sweep_off_pending = false;
     v7_gb->audio.ch1_sweep_off_at = 0;
-    memcpy(
-        &v7_gb->audio.capacitor_l, &v6_gb->audio.capacitor_l,
-        sizeof(struct audio_data_v6) - offsetof(struct audio_data_v6, capacitor_l)
-    );
+#if TARGET_PLAYDATE
+    /* Full-scale v6 caps; the mix is half-scale now. */
+    v7_gb->audio.capacitor_l = v6_gb->audio.capacitor_l / 2;
+    v7_gb->audio.capacitor_r = v6_gb->audio.capacitor_r / 2;
+#else
+    v7_gb->audio.capacitor_l = v6_gb->audio.capacitor_l * 0.5f;
+    v7_gb->audio.capacitor_r = v6_gb->audio.capacitor_r * 0.5f;
+#endif
 
     /* New in v7: the v6 bytes in their place belong to other fields,
      * so we start from the fresh-init neutral values. */

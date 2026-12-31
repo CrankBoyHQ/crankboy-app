@@ -218,7 +218,7 @@ static const int16_t get_charge_factors_q15[2][3] = {{32637, 32507, 32378}, {296
 /* Factors: base^(DMG_CLOCK_FREQ / sample_rate); DMG base 0.999958, CGB 0.998943. */
 static const float get_charge_factors[2][3] = {{0.996f, 0.992f, 0.988f}, {0.904f, 0.818f, 0.739f}};
 
-static inline int16_t clamp16(float s)
+static inline __attribute__((always_inline)) int16_t clamp16(float s)
 {
     if (s < -32768.0f)
         return -32768;
@@ -398,13 +398,7 @@ __shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
             c->volume += c->env.up ? 1 : -1;
             if (c->volume == 0 || c->volume == MAX_CHAN_VOLUME)
                 c->env.locked = true;
-#if TARGET_PLAYDATE
-            int vol = c->volume;
-            asm volatile("usat %0, #4, %0" : "+r"(vol));
-            c->volume = vol;
-#else
             c->volume = MAX(0, MIN(MAX_CHAN_VOLUME, c->volume));
-#endif
         }
     }
 
@@ -673,15 +667,8 @@ __apu_sample_gen static void update_square(
 
     len = update_len(audio, c, len);
 
-#if TARGET_PLAYDATE
-    int16_t final_vol_l = c->on_left * audio->vol_l;
-    int16_t final_vol_r = c->on_right * audio->vol_r;
-    uint32_t packed_vols;
-
-    asm volatile("pkhbt %0, %1, %2, lsl #16"
-                 : "=r"(packed_vols)
-                 : "r"(final_vol_l), "r"(final_vol_r));
-#endif
+    int32_t final_vol_l = c->on_left * audio->vol_l;
+    int32_t final_vol_r = c->on_right * audio->vol_r;
 
     uint16_t last_freq = 0;
     for (uint_fast16_t i = 0; i < len; i += sample_replication)
@@ -756,45 +743,16 @@ __apu_sample_gen static void update_square(
         if (c->muted)
             continue;
 
-#if TARGET_PLAYDATE
-        // --- Hardware ---
-        int16_t sample16 = sample_out / MIX_DIV;
-        uint32_t packed_sample = (uint32_t)((uint16_t)sample16) | ((uint32_t)sample16 << 16);
+        sample_out /= MIX_DIV;
+        int32_t left_contrib = sample_out * final_vol_l;
+        int32_t right_contrib = sample_out * final_vol_r;
         if (left == right)  // MONO
-        {
-            int32_t stereo_sum;
-            asm volatile("smuad %0, %1, %2"
-                         : "=r"(stereo_sum)
-                         : "r"(packed_sample), "r"(packed_vols));
-            left[i] += (int16_t)(stereo_sum >> 1);
-        }
+            left[i] += (int16_t)((left_contrib + right_contrib) >> 1);
         else  // STEREO
         {
-            int32_t left_contrib, right_contrib;
-            asm volatile("smulbb %0, %1, %2"
-                         : "=r"(left_contrib)
-                         : "r"(packed_sample), "r"(packed_vols));
-            asm volatile("smultt %0, %1, %2"
-                         : "=r"(right_contrib)
-                         : "r"(packed_sample), "r"(packed_vols));
             left[i] += (int16_t)left_contrib;
             right[i] += (int16_t)right_contrib;
         }
-#else
-        // --- Simulator Path ---
-        sample_out /= MIX_DIV;
-        if (left == right)  // MONO
-        {
-            int32_t left_contrib = sample_out * c->on_left * audio->vol_l;
-            int32_t right_contrib = sample_out * c->on_right * audio->vol_r;
-            left[i] += (left_contrib + right_contrib) >> 1;
-        }
-        else  // STEREO
-        {
-            left[i] += sample_out * c->on_left * audio->vol_l;
-            right[i] += sample_out * c->on_right * audio->vol_r;
-        }
-#endif
     }
 }
 
@@ -891,15 +849,8 @@ __apu_sample_gen static void update_wave(
         return;
     }
 
-#if TARGET_PLAYDATE
-    int16_t final_vol_l = c->on_left * audio->vol_l;
-    int16_t final_vol_r = c->on_right * audio->vol_r;
-    uint32_t packed_vols;
-
-    asm volatile("pkhbt %0, %1, %2, lsl #16"
-                 : "=r"(packed_vols)
-                 : "r"(final_vol_l), "r"(final_vol_r));
-#endif
+    int32_t final_vol_l = c->on_left * audio->vol_l;
+    int32_t final_vol_r = c->on_right * audio->vol_r;
 
     /* Extreme frequency (a full 32-step wave cycle per output sample, e.g.
      * period 2047 = 65.6 kHz NR32 PDM carrier): collapse whole cycles
@@ -965,46 +916,16 @@ __apu_sample_gen static void update_wave(
         if (c->muted)
             sample_out = 0;
 
-        int32_t mono_sample = sample_out;
-#if TARGET_PLAYDATE
-        int16_t sample16 = mono_sample / MIX_DIV;
-        uint32_t packed_sample = (uint32_t)((uint16_t)sample16) | ((uint32_t)sample16 << 16);
-
+        sample_out /= MIX_DIV;
+        int32_t left_contrib = sample_out * final_vol_l;
+        int32_t right_contrib = sample_out * final_vol_r;
         if (left == right)
-        {
-            int32_t stereo_sum;
-            asm volatile("smuad %0, %1, %2"
-                         : "=r"(stereo_sum)
-                         : "r"(packed_sample), "r"(packed_vols));
-            left[i] += (int16_t)(stereo_sum >> 1);
-        }
+            left[i] += (int16_t)((left_contrib + right_contrib) >> 1);
         else
         {
-            int32_t left_contrib, right_contrib;
-            asm volatile("smulbb %0, %1, %2"
-                         : "=r"(left_contrib)
-                         : "r"(packed_sample), "r"(packed_vols));
-            asm volatile("smultt %0, %1, %2"
-                         : "=r"(right_contrib)
-                         : "r"(packed_sample), "r"(packed_vols));
             left[i] += (int16_t)left_contrib;
             right[i] += (int16_t)right_contrib;
         }
-#else
-        // --- Simulator Path ---
-        mono_sample /= MIX_DIV;
-        if (left == right)
-        {
-            int32_t left_contrib = mono_sample * c->on_left * audio->vol_l;
-            int32_t right_contrib = mono_sample * c->on_right * audio->vol_r;
-            left[i] += (left_contrib + right_contrib) / 2;
-        }
-        else
-        {
-            left[i] += mono_sample * c->on_left * audio->vol_l;
-            right[i] += mono_sample * c->on_right * audio->vol_r;
-        }
-#endif
     }
 }
 
@@ -1035,14 +956,8 @@ __apu_sample_gen static void update_noise(
 
     const bool accurate = (preferences_sound_mode == 2);
 
-#if TARGET_PLAYDATE
-    int16_t final_vol_l = c->on_left * audio->vol_l;
-    int16_t final_vol_r = c->on_right * audio->vol_r;
-    uint32_t packed_vols;
-    asm volatile("pkhbt %0, %1, %2, lsl #16"
-                 : "=r"(packed_vols)
-                 : "r"(final_vol_l), "r"(final_vol_r));
-#endif
+    int32_t final_vol_l = c->on_left * audio->vol_l;
+    int32_t final_vol_r = c->on_right * audio->vol_r;
 
     for (uint_fast16_t i = 0; i < len; i += sample_replication)
     {
@@ -1136,47 +1051,16 @@ __apu_sample_gen static void update_noise(
             else
                 mono_sample = c->val * effective_volume;
         }
-#if TARGET_PLAYDATE
-        int16_t sample16 = mono_sample / MIX_DIV;
-
-        uint32_t packed_sample = (uint32_t)((uint16_t)sample16) | ((uint32_t)sample16 << 16);
-
+        mono_sample /= MIX_DIV;
+        int32_t left_contrib = mono_sample * final_vol_l;
+        int32_t right_contrib = mono_sample * final_vol_r;
         if (left == right)  // MONO
-        {
-            int32_t stereo_sum;
-            asm volatile("smuad %0, %1, %2"
-                         : "=r"(stereo_sum)
-                         : "r"(packed_sample), "r"(packed_vols));
-
-            left[i] += (int16_t)(stereo_sum >> 1);
-        }
+            left[i] += (int16_t)((left_contrib + right_contrib) >> 1);
         else  // STEREO
         {
-            int32_t left_contrib, right_contrib;
-            asm volatile("smulbb %0, %1, %2"
-                         : "=r"(left_contrib)
-                         : "r"(packed_sample), "r"(packed_vols));
-            asm volatile("smultt %0, %1, %2"
-                         : "=r"(right_contrib)
-                         : "r"(packed_sample), "r"(packed_vols));
             left[i] += (int16_t)left_contrib;
             right[i] += (int16_t)right_contrib;
         }
-#else
-        // --- Simulator Path ---
-        mono_sample /= MIX_DIV;
-        if (left == right)
-        {
-            int32_t left_contrib = mono_sample * c->on_left * audio->vol_l;
-            int32_t right_contrib = mono_sample * c->on_right * audio->vol_r;
-            left[i] += (left_contrib + right_contrib) / 2;
-        }
-        else
-        {
-            left[i] += mono_sample * c->on_left * audio->vol_l;
-            right[i] += mono_sample * c->on_right * audio->vol_r;
-        }
-#endif
     }
 }
 
@@ -1770,14 +1654,10 @@ void audio_reset(audio_data* audio)
     chans[0].powered = 1;
     chans[3].noise.lfsr_reg = 0x7FFF;
 
-#if TARGET_PLAYDATE
     audio->capacitor_l = 0;
     audio->capacitor_r = 0;
-#else
-    audio->capacitor_l = 0.0f;
-    audio->capacitor_r = 0.0f;
-#endif
     audio->skip_next_apu_tick = false;
+
     s_apu_event_count = 0;
     s_ch3_cursor_valid = false;
     s_apu_tick_left = 0;
@@ -1871,7 +1751,6 @@ int audio_muted;
 // see minigb_apu.h
 volatile int audio_inflight = 0;
 
-#if TARGET_PLAYDATE
 __attribute__((always_inline)) static inline void replicate_samples_interpolated(
     int16_t* left_ptr, int16_t* right_ptr, int chunksize, int sample_replication, bool is_stereo
 )
@@ -1910,120 +1789,57 @@ __attribute__((always_inline)) static inline void replicate_samples_interpolated
     }
 }
 
-__attribute__((always_inline)) static inline void high_pass_filter_fixed_asm(
+#if TARGET_PLAYDATE
+__attribute__((always_inline)) static inline void high_pass_filter_fixed(
     int16_t* left, int16_t* right, int len, audio_data* audio, int16_t charge_factor_q15
 )
 {
     int32_t cap_l = audio->capacitor_l;
     int32_t cap_r = audio->capacitor_r;
+    bool stereo = left != right;
 
     for (int i = 0; i < len; i++)
     {
-        uint32_t in_lr, out_lr;
-        int32_t next_cap_l, next_cap_r;
+        int32_t in_l = left[i];
+        int32_t in_r = stereo ? right[i] : in_l;
+        int32_t out_l = in_l - (int16_t)(cap_l >> 15);
+        int32_t out_r = in_r - (int16_t)(cap_r >> 15);
 
-        if (left == right)
-        {
-            uint16_t sample = left[i];
-            in_lr = ((uint32_t)sample) | ((uint32_t)sample << 16);
-        }
-        else
-        {
-            in_lr = (uint32_t)((uint16_t)left[i]) | ((uint32_t)right[i] << 16);
-        }
+        if (out_l > INT16_MAX)
+            out_l = INT16_MAX;
+        if (out_l < INT16_MIN)
+            out_l = INT16_MIN;
+        if (out_r > INT16_MAX)
+            out_r = INT16_MAX;
+        if (out_r < INT16_MIN)
+            out_r = INT16_MIN;
 
-        asm volatile(
-            "asr r0, %[cap_l_in], #15\n\t"
-            "asr r1, %[cap_r_in], #15\n\t"
-            "pkhbt r0, r0, r1, lsl #16\n\t"
-
-            "qsub16 %[out_lr_out], %[in_lr_in], r0\n\t"
-
-            "smulbb r1, %[out_lr_out], %[charge_in]\n\t"
-            "lsl r0, %[in_l_in], #15\n\t"
-            "sub %[cap_l_out], r0, r1\n\t"
-
-            "smultb r1, %[out_lr_out], %[charge_in]\n\t"
-            "lsl r0, %[in_r_in], #15\n\t"
-            "sub %[cap_r_out], r0, r1\n\t"
-
-            :
-            [out_lr_out] "=&r"(out_lr), [cap_l_out] "=&r"(next_cap_l), [cap_r_out] "=&r"(next_cap_r)
-            : [in_lr_in] "r"(in_lr), [in_l_in] "r"((int16_t)in_lr),
-              [in_r_in] "r"((int16_t)(in_lr >> 16)), [cap_l_in] "r"(cap_l), [cap_r_in] "r"(cap_r),
-              [charge_in] "r"(charge_factor_q15)
-            : "r0", "r1", "cc"
-        );
-
-        cap_l = next_cap_l;
-        cap_r = next_cap_r;
-        left[i] = (int16_t)out_lr;
-        if (left != right)
-        {
-            right[i] = (int16_t)(out_lr >> 16);
-        }
+        cap_l = (in_l << 15) - out_l * charge_factor_q15;
+        cap_r = (in_r << 15) - out_r * charge_factor_q15;
+        left[i] = (int16_t)out_l;
+        if (stereo)
+            right[i] = (int16_t)out_r;
     }
     audio->capacitor_l = cap_l;
     audio->capacitor_r = cap_r;
 }
-
-/* Optimized memset for audio buffers: 8 samples per iteration via STM. */
-__attribute__((always_inline)) static inline void audio_buffer_clear_optimized(
-    int16_t* buf, int len
-)
-{
-    int batch_count = len / 8;
-    int remaining = len % 8;
-
-    asm volatile(
-        "mov r0, #0 \n\t"
-        "mov r1, #0 \n\t"
-        "mov r2, #0 \n\t"
-        "mov r3, #0 \n\t"
-        "1: \n\t"
-        "cmp %[count], #0 \n\t"
-        "beq 2f \n\t"
-        "stmia %[buf]!, {r0-r3} \n\t"
-        "subs %[count], %[count], #1 \n\t"
-        "bne 1b \n\t"
-        "2: \n\t"
-        : [buf] "+r"(buf), [count] "+r"(batch_count)
-        :
-        : "r0", "r1", "r2", "r3", "memory", "cc"
-    );
-
-    // Clear remaining samples
-    for (int i = 0; i < remaining; i++)
-    {
-        buf[i] = 0;
-    }
-}
 #endif
 
 /* Clear both audio buffers (mono or stereo). */
-#if TARGET_PLAYDATE
 __attribute__((always_inline)) static inline void clear_audio_buffers(
     int16_t* left, int16_t* right, int len
 )
 {
-    audio_buffer_clear_optimized(left, len);
+    volatile int16_t* vl = left;
+    for (int i = 0; i < len; i++)
+        vl[i] = 0;
     if (left != right)
     {
-        audio_buffer_clear_optimized(right, len);
+        volatile int16_t* vr = right;
+        for (int i = 0; i < len; i++)
+            vr[i] = 0;
     }
 }
-#else
-__attribute__((always_inline)) static inline void clear_audio_buffers(
-    int16_t* left, int16_t* right, int len
-)
-{
-    memset(left, 0, len * sizeof(int16_t));
-    if (left != right)
-    {
-        memset(right, 0, len * sizeof(int16_t));
-    }
-}
-#endif
 
 /* Engine body in TCM; entered only while a scene is active (wipe-safe). */
 __apu_sample_gen static int audio_callback_render(
@@ -2037,13 +1853,8 @@ __apu_sample_gen static int audio_callback_render(
     if (gameScene->audioLocked)
     {
         clear_audio_buffers(left, right, len);
-#if TARGET_PLAYDATE
         audio->capacitor_l = 0;
         audio->capacitor_r = 0;
-#else
-        audio->capacitor_l = 0.0f;
-        audio->capacitor_r = 0.0f;
-#endif
         return 1;
     }
 
@@ -2114,61 +1925,16 @@ __apu_sample_gen static int audio_callback_render(
         {
             int chunksize = remaining_len >= max_chunk ? max_chunk : remaining_len;
 
-#if TARGET_PLAYDATE
-            audio_buffer_clear_optimized(left_ptr, chunksize);
-            if (gameScene->is_stereo)
-                audio_buffer_clear_optimized(right_ptr, chunksize);
-#else
-            memset(left_ptr, 0, chunksize * sizeof(int16_t));
-            if (gameScene->is_stereo)
-                memset(right_ptr, 0, chunksize * sizeof(int16_t));
-#endif
+            clear_audio_buffers(left_ptr, right_ptr, chunksize);
 
             update_wave(audio, left_ptr, right_ptr, chunksize, NULL);
             update_square(audio, left_ptr, right_ptr, 0, chunksize, NULL);
             update_square(audio, left_ptr, right_ptr, 1, chunksize, NULL);
             update_noise(audio, left_ptr, right_ptr, chunksize);
 
-#if TARGET_PLAYDATE
             replicate_samples_interpolated(
                 left_ptr, right_ptr, chunksize, sample_replication, gameScene->is_stereo
             );
-#else
-
-            if (sample_replication > 1)
-            {
-                for (int i = 0; i < chunksize; i += sample_replication)
-                {
-                    int16_t a_l = left_ptr[i];
-                    int16_t b_l = (i + sample_replication < chunksize)
-                                      ? left_ptr[i + sample_replication]
-                                      : a_l;
-                    int step_l = ((int)b_l - (int)a_l) / sample_replication;
-                    int step_r = step_l;
-                    int16_t a_r = a_l;
-                    if (gameScene->is_stereo)
-                    {
-                        a_r = right_ptr[i];
-                        int16_t b_r = (i + sample_replication < chunksize)
-                                          ? right_ptr[i + sample_replication]
-                                          : a_r;
-                        step_r = ((int)b_r - (int)a_r) / sample_replication;
-                    }
-                    int16_t val_l = a_l;
-                    int16_t val_r = a_r;
-                    for (int j = 1; j < sample_replication && (i + j) < chunksize; ++j)
-                    {
-                        val_l += step_l;
-                        left_ptr[i + j] = val_l;
-                        if (gameScene->is_stereo)
-                        {
-                            val_r += step_r;
-                            right_ptr[i + j] = val_r;
-                        }
-                    }
-                }
-            }
-#endif
             remaining_len -= chunksize;
             left_ptr += chunksize;
             if (gameScene->is_stereo)
@@ -2187,7 +1953,7 @@ __apu_sample_gen static int audio_callback_render(
 #if TARGET_PLAYDATE
             int cgb_idx = gameScene->context->gb->is_cgb_mode;
             int16_t charge_factor = get_charge_factors_q15[cgb_idx][get_effective_sample_rate()];
-            high_pass_filter_fixed_asm(left, right, len, audio, charge_factor);
+            high_pass_filter_fixed(left, right, len, audio, charge_factor);
 #else
             int cgb_idx = gameScene->context->gb->is_cgb_mode;
             float charge_factor = get_charge_factors[cgb_idx][get_effective_sample_rate()];
@@ -2214,13 +1980,8 @@ __apu_sample_gen static int audio_callback_render(
     {
         /* Filter disabled by preference: keep capacitors discharged so
          * re-enabling the filter doesn't cause a click. */
-#if TARGET_PLAYDATE
         audio->capacitor_l = 0;
         audio->capacitor_r = 0;
-#else
-        audio->capacitor_l = 0.0f;
-        audio->capacitor_r = 0.0f;
-#endif
     }
 
     for (int i = 0; i < len; i++)
