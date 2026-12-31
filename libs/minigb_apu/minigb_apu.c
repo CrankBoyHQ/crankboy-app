@@ -203,6 +203,10 @@ static void apu_gain_fill(uint16_t* gain, uint32_t a_q16, uint32_t b_q16, uint16
  * high one. The callback's coupling capacitor removes the DC. */
 #define VOL_INIT_MAX ((2 * INT16_MAX / 8) / MAX_CHAN_VOLUME)
 
+/* The mix is stored at half scale so the unipolar offset fits int16; the
+ * callback doubles it after the capacitor. */
+#define MIX_DIV 8
+
 /* Fixed timing reference, independent of output sample rate. */
 #define FREQ_INC_REF 44100
 
@@ -223,6 +227,17 @@ static inline int16_t clamp16(float s)
     return (int16_t)s;
 }
 #endif
+
+/* Undo MIX_DIV, saturating to int16. */
+__attribute__((always_inline)) static inline int16_t sat_double(int16_t s)
+{
+    int32_t v = (int32_t)s * 2;
+    if (v > INT16_MAX)
+        v = INT16_MAX;
+    if (v < INT16_MIN)
+        v = INT16_MIN;
+    return (int16_t)v;
+}
 
 static inline __attribute__((always_inline)) int get_effective_sample_rate(void)
 {
@@ -743,7 +758,7 @@ __apu_sample_gen static void update_square(
 
 #if TARGET_PLAYDATE
         // --- Hardware ---
-        int16_t sample16 = sample_out / 4;
+        int16_t sample16 = sample_out / MIX_DIV;
         uint32_t packed_sample = (uint32_t)((uint16_t)sample16) | ((uint32_t)sample16 << 16);
         if (left == right)  // MONO
         {
@@ -767,7 +782,7 @@ __apu_sample_gen static void update_square(
         }
 #else
         // --- Simulator Path ---
-        sample_out /= 4;
+        sample_out /= MIX_DIV;
         if (left == right)  // MONO
         {
             int32_t left_contrib = sample_out * c->on_left * audio->vol_l;
@@ -952,7 +967,7 @@ __apu_sample_gen static void update_wave(
 
         int32_t mono_sample = sample_out;
 #if TARGET_PLAYDATE
-        int16_t sample16 = mono_sample / 4;
+        int16_t sample16 = mono_sample / MIX_DIV;
         uint32_t packed_sample = (uint32_t)((uint16_t)sample16) | ((uint32_t)sample16 << 16);
 
         if (left == right)
@@ -977,7 +992,7 @@ __apu_sample_gen static void update_wave(
         }
 #else
         // --- Simulator Path ---
-        mono_sample /= 4;
+        mono_sample /= MIX_DIV;
         if (left == right)
         {
             int32_t left_contrib = mono_sample * c->on_left * audio->vol_l;
@@ -1122,7 +1137,7 @@ __apu_sample_gen static void update_noise(
                 mono_sample = c->val * effective_volume;
         }
 #if TARGET_PLAYDATE
-        int16_t sample16 = mono_sample / 4;
+        int16_t sample16 = mono_sample / MIX_DIV;
 
         uint32_t packed_sample = (uint32_t)((uint16_t)sample16) | ((uint32_t)sample16 << 16);
 
@@ -1149,7 +1164,7 @@ __apu_sample_gen static void update_noise(
         }
 #else
         // --- Simulator Path ---
-        mono_sample /= 4;
+        mono_sample /= MIX_DIV;
         if (left == right)
         {
             int32_t left_contrib = mono_sample * c->on_left * audio->vol_l;
@@ -2206,6 +2221,13 @@ __apu_sample_gen static int audio_callback_render(
         audio->capacitor_l = 0.0f;
         audio->capacitor_r = 0.0f;
 #endif
+    }
+
+    for (int i = 0; i < len; i++)
+    {
+        left[i] = sat_double(left[i]);
+        if (left != right)
+            right[i] = sat_double(right[i]);
     }
 
 #ifdef TARGET_SIMULATOR
