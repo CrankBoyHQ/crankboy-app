@@ -887,8 +887,10 @@ char* savestate_upgrade_to_v7(char** out, size_t* out_size, char* in, size_t in_
 
     /* New in v7: the v6 bytes in their place belong to other fields,
      * so we start from the fresh-init neutral values. */
+    v7_gb->gb_reg.tima_reload_end = 0;
     v7_gb->dma_start = 0;
     v7_gb->dma_age = 0;
+    v7_gb->display.latched_lcdc = v7_gb->gb_reg.LCDC;
     v7_gb->direct.lcd_on_grace = 0;
 
     memcpy(v7_header, v6_header, sizeof(StateHeader));
