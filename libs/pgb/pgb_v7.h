@@ -860,9 +860,17 @@ char* savestate_upgrade_to_v7(char** out, size_t* out_size, char* in, size_t in_
 
     memcpy(v7_gb, v6_gb, offsetof(struct gb_s_v6, gb_reg));
     memcpy(&v7_gb->gb_reg, &v6_gb->gb_reg, sizeof(struct gb_registers_s_v6));
+
+    v7_gb->counter.lcd_count = v6_gb->counter.lcd_count;
+    v7_gb->counter.div_count = v6_gb->counter.div_count;
+    v7_gb->counter.tima_count = v6_gb->counter.tima_count;
+    v7_gb->counter.serial_count = v6_gb->counter.serial_count;
+    v7_gb->counter.lcd_off_count = v6_gb->counter.lcd_off_count;
+    v7_gb->counter.apu_count = v6_gb->counter.apu_count;
+
     memcpy(
-        &v7_gb->counter, &v6_gb->counter,
-        offsetof(struct gb_s_v6, audio) - offsetof(struct gb_s_v6, counter)
+        &v7_gb->ram_base[0], &v6_gb->ram_base[0],
+        offsetof(struct gb_s_v6, audio) - offsetof(struct gb_s_v6, ram_base)
     );
 
     for (int ch = 0; ch < 4; ch++)
