@@ -1,11 +1,11 @@
-# v3.1.0 - (2026-12-27)
+# v3.1.0 - (2026-12-31)
 
 New scaling options: **Squish Pattern** and **Line Offset** let you decide how the GB picture fits the Playdate screen.
 
 ## Display
 
 - New **Squish Pattern** setting: 3:5 (default), 4:7 and 8:15 (fewer squished lines, some scanlines cut off) or Off (a clean 2x picture).
-- New **Line Offset** setting picks which scanlines stay visible. Pressing Ⓐ shows fa live preview.
+- New **Line Offset** setting picks which scanlines stay visible. Pressing Ⓐ shows a live preview.
 - Each pattern remembers its own First Scaling Line.
 
 ## Audio
