@@ -52,45 +52,27 @@ void audio_set_skip_mask(uint8_t m)
     s_audio_skip_mask = m;
 }
 
-/* Sentinel addr marking an emulated frame's end in the event stream (never
- * passed to audio_write): explicit boundary, also for write-less frames. */
+/* Event-stream sentinel; never reaches audio_write. */
 #define APU_FRAME_END_ADDR 0xFFFF
 
-/* 512 Hz frame-sequencer schedule phase. Persistent across replay spans and
- * generate calls: restarting per call drops the fractional interval
- * (sequencer runs at 478 Hz instead of 512 Hz). Transient, never serialized. */
+/* Persistent: restarting per call drops the fraction (sequencer at 478 Hz). */
 static uint16_t s_apu_tick_left;       // samples until next tick; 0 = uninitialized
 static uint16_t s_apu_tick_rem_accum;  // fractional interval, 512ths of a sample
 
-/* CH3 cycle-domain sample cursor for DMG wave-RAM write timing in accurate
- * mode (the renderer's c->val advances at sample granularity, too coarse for
- * the access quirk). Transient, replay-only; never serialized. */
+/* CH3 sample cursor: the wave-RAM access quirk needs cycle-exact timing. */
 static bool s_ch3_cursor_valid;
 static bool s_ch3_fetch_started;
 static uint8_t s_ch3_cursor_pos;    // sample index 0-31
 static uint32_t s_ch3_step_period;  // apu_count cycles per step: 2 * (2048 - freq)
 static int64_t s_ch3_last_step;     // apu_count of most recent step (may precede frame start)
 
-/* Partial-frame resume state: when a generate call's sample budget is smaller
- * than the pending event span, we stop applying events at the budget and hold
- * the rest for the next call (instead of applying-then-dropping their samples). */
 static int s_apu_resume_event = -1;  // index of first un-applied event, -1 = none
 static int s_apu_resume_offset = 0;  // samples already rendered of the pending span
 
-/* Replay overflow + backlog state. If the event batch hits APU_EVENT_CAP,
- * dropped events/sentinels leave holes - replaying would corrupt audio - so
- * the batch is dropped and the ring rebaselined (audio_take_replay_overflow).
- * s_apu_pending_frames tracks frames recorded but not yet consumed by
- * replay; used for drain override and pause-throttling. */
 static bool s_apu_replay_overflow;
 static int s_apu_pending_frames;
 
-/* Replay-domain wave RAM image. Replay renders CH3 behind emulation, but
- * wave RAM writes land in live audio_mem immediately (CPU-visible). At
- * stream boundaries (sample end -> wave RAM zeroed/reloaded) replay would
- * read future data in span-start windows and frame tails = silence gaps.
- * Renderers (and wave writes during replay) use this image instead; it is
- * synced from live state whenever the batch drains. */
+/* Wave RAM as the replay saw it; the live register is already ahead. */
 static uint8_t s_replay_wave[16];
 static uint8_t* s_wave_render_src;  // NULL = live audio_mem
 
@@ -1412,9 +1394,7 @@ __apu_write void audio_write(
     if (addr == 0xFF14 && (val & 0x80))
         audio->ch1_sweep_off_pending = false;
 
-    /* No recording under turbo (uncap fps): generation can never keep up
-     * with unthrottled emulation; the batch would only overflow. Live state
-     * application continues, and generation falls through to live render. */
+    /* No recording in turbo mode: generation can't keep up. */
     if (s_apu_recording && !s_replay_active && preferences_sound_mode == 2 &&
         preferences_uncap_fps == 0)
     {
@@ -1442,9 +1422,7 @@ __apu_write void audio_write(
     {
         bool was_on = (audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] & 0x80) != 0;
         audio_mem(audio)[addr - AUDIO_ADDR_COMPENSATION] = val & 0x80;
-        // On APU power off, clear all registers apart from wave RAM.
-        // Shadows of cleared registers drop too; CH4's frequency state
-        // survives (DMG power-off leaves NR44-adjacent state alone).
+        // On power off, clear registers but wave RAM; CH4's frequency state survives.
         if ((val & 0x80) == 0)
         {
             for (int r = 0; r < 0xFF26 - AUDIO_ADDR_COMPENSATION; r++)
@@ -1477,13 +1455,11 @@ __apu_write void audio_write(
                 for (int i = 0; i < 4; i++)
                     chans[i].len.inc = 0;
 
-            // Hardware: power-on arms the frame sequencer so the next
-            // DIV-APU boundary (≤8192 T away) fires a length tick.
+            // Power-on arms the next DIV-APU edge as a length tick.
             audio->div_apu_step = 7;
             audio->skip_next_apu_tick = false;
 
-            /* Capture the phase for replay (replay re-runs audio_write with
-             * post-frame DIV). Store it in the just-logged event. */
+            /* Replay re-runs this with post-frame DIV; keep the phase. */
             if (s_apu_recording && !s_replay_active && preferences_sound_mode == 2 &&
                 s_apu_event_count > 0 && s_apu_events[s_apu_event_count - 1].addr == 0xFF26)
                 s_apu_events[s_apu_event_count - 1].div_step =
@@ -1493,10 +1469,7 @@ __apu_write void audio_write(
         return;
     }
 
-    /* Ignore register writes if APU powered off, except wave RAM (always
-     * accessible; CH3 can't be active, so no redirect needed). DMG exception:
-     * NRx1 writes still reload the length counter, but the register byte
-     * itself is not written. */
+    /* Powered off: only wave RAM is written; DMG still reloads length on NRx1. */
     if (audio_mem(audio)[0xFF26 - AUDIO_ADDR_COMPENSATION] == 0x00)
     {
         gb_s* gb = (gb_s*)((uint8_t*)audio - offsetof(gb_s, audio));
@@ -2311,11 +2284,7 @@ void audio_update_noise(audio_data* restrict audio, int16_t* left, int16_t* righ
     update_noise(audio, left, right, len);
 }
 
-/* Advance the persistent 512 Hz DIV-APU schedule by rendered samples. Ticks
- * must fire at 512 Hz of output progress regardless of segmentation:
- * event-dense frames (PDM cries) cut segments to 1-2 samples, and
- * chunk-relative ticking starved the sequencer (hanging notes). Phase
- * persists across spans and calls — a per-call restart slows it to 478 Hz. */
+/* Ticks must follow output progress even across 1-2-sample segments. */
 __shell static void apu_div_tick_sched_advance(audio_data* audio, int samples, int sample_rate)
 {
     if (s_apu_tick_left == 0)
@@ -2388,7 +2357,8 @@ __shell void audio_note_frame_end(audio_data* audio, uint32_t apu_count)
  * frame positions [start_offset, start_offset + frame_samples).
  * Stops before the first event beyond the budget and returns its index
  * (span_end if the whole span was consumed); the caller holds the remainder
- * for the next call via s_apu_resume_event / s_apu_resume_offset. */
+ * for the next call via s_apu_resume_event / s_apu_resume_offset.
+ */
 __shell static int replay_event_span(
     audio_data* restrict audio, int16_t* left, int16_t* right, int span_start, int span_end,
     int frame_samples, int sample_rate, int start_offset
@@ -2401,9 +2371,7 @@ __shell static int replay_event_span(
 
     const uint32_t start_q16 = (uint32_t)start_offset << 16;
 
-    /* Fractional CH3 gain pre-pass: sweep NR32 (CH3 volume) writes into
-     * per-sample weighted gains (Q16 sub-sample positions) instead of
-     * cutting render segments at integer samples. */
+    /* NR32 volume changes as per-sample gains instead of segment cuts. */
     const uint16_t* ch3_gain = NULL;
     if (frame_samples > 0 && frame_samples <= APU_GAIN_CAP)
     {
@@ -2444,10 +2412,8 @@ __shell static int replay_event_span(
         }
     }
 
-    /* Fractional CH1/CH2 gain pre-pass (16 kHz NRx2 PCM voice): volume
-     * timeline reconstructed on a shadow chan via apply_nrx2 (+ trigger
-     * reload), identical to the live write path. Requires envelope off for
-     * the whole span, else the envelope owns volume: fall back to snapping. */
+    /* NRx2 volume changes as per-sample gains; only valid with the
+     * envelope off, else fall back to snapping. */
     const uint16_t* sq_gain[2] = {NULL, NULL};
     if (frame_samples > 0 && frame_samples <= APU_GAIN_CAP)
     {
@@ -2596,8 +2562,7 @@ __shell static int replay_event_span(
 
         audio_write(audio, s_apu_events[i].addr, s_apu_events[i].val, s_apu_events[i].apu_count);
 
-        // NR52 power-on: restore the phase captured at emulation time (audio_write
-        // re-derived it from post-frame DIV).
+        // NR52 power-on: restore the phase captured at emulation time.
         if (s_apu_events[i].addr == 0xFF26 && (s_apu_events[i].val & 0x80) &&
             (s_apu_events[i].div_step & APU_EVENT_PHASE_VALID))
         {
@@ -2704,17 +2669,12 @@ __shell void audio_generate_accurate(
 
         s_replay_active = true;
 
-        /* Split the batch at frame boundaries: the CPU core appends a sentinel
-         * (APU_FRAME_END_ADDR) at every frame's end. Multi-frame batches occur
-         * on skipped generation ticks or frame-skip; without splitting, later
-         * frames' events clamp to one sample point (audible flutter). Sentinels
-         * also mark write-less frames, undetectable by apu_count decrease. */
+        /* Split at frame sentinels: in multi-frame batches, later frames'
+         * events would otherwise clamp to one sample point (flutter). */
         int span_start = (s_apu_resume_event >= 0) ? s_apu_resume_event : 0;
         int start_offset = (s_apu_resume_event >= 0) ? s_apu_resume_offset : 0;
         int offset = 0;
 
-        /* Render CH3 (and apply wave writes) against the replay-domain wave
-         * image for the whole replay block. */
         s_wave_render_src = s_replay_wave;
         while (span_start < s_apu_event_count)
         {
@@ -2734,8 +2694,7 @@ __shell void audio_generate_accurate(
             int full_frame_samples;
             if (frame_complete)
             {
-                // Full frame: render to the sentinel's apu_count, not the
-                // last write — audio continues past the final event.
+                // Render to the sentinel: audio continues past the last write.
                 full_frame_samples = (int)((uint64_t)s_apu_events[span_end].apu_count *
                                            sample_rate / DMG_CLOCK_FREQ_U);
             }
@@ -2785,23 +2744,16 @@ __shell void audio_generate_accurate(
             {
                 if (frame_complete)
                 {
-                    /* Tail truncated (all events fit, trailing samples
-                     * didn't): resume at the sentinel as an empty span so
-                     * the tail renders as live samples. Dropping it would
-                     * advance CH3 position and the 512 Hz schedule by fewer
-                     * samples on small chunks than large ones, drifting the
-                     * wave position against the absolute event timeline. */
+                    /* Tail truncated: still resume at the sentinel, so CH3
+                     * and the 512 Hz schedule don't drift on small chunks. */
                     s_apu_resume_event = span_end;
                     s_apu_resume_offset = start_offset + frame_samples;
                 }
                 else
                 {
-                    /* Incomplete span (batch end without sentinel => event
-                     * cap overflow). Never resume: the next events start a
-                     * new frame at apu_count 0, and the stale start_offset
-                     * would skip their gain-timeline entries. Drop the tail;
-                     * overflow handling drops the batch but keeps the ring
-                     * (its queued samples are already valid). */
+                    /* No sentinel: the batch overflowed. Never resume (a
+                     * stale start_offset would skip the next frame); drop
+                     * the tail. */
                     s_apu_resume_event = -1;
                     s_apu_resume_offset = 0;
                 }
@@ -2831,8 +2783,7 @@ __shell void audio_generate_accurate(
 
         if (s_apu_resume_event < 0)
         {
-            /* All spans consumed: drop the batch, reset the cursor, and
-             * re-sync the wave image (live and replay positions coincide). */
+            /* All spans consumed: re-sync the wave image (live and replay coincide). */
             s_apu_event_count = 0;
             s_ch3_cursor_valid = false;
             memcpy(
@@ -2842,10 +2793,7 @@ __shell void audio_generate_accurate(
         }
         else if (s_apu_resume_event > 0)
         {
-            /* Partial consumption: purge the consumed prefix so the array
-             * tracks pending frames instead of growing to the cap. The
-             * resume offset counts samples within the now-first span, so it
-             * carries over unchanged. */
+            /* Purge the consumed prefix; the resume offset is span-relative. */
             s_apu_event_count -= (uint16_t)s_apu_resume_event;
             memmove(
                 s_apu_events, s_apu_events + s_apu_resume_event,
