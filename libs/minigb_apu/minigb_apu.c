@@ -395,11 +395,10 @@ __shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
                 continue;
             }
 
-            int vol = (int)c->volume + (c->env.up ? 1 : -1);
-            vol = MAX(0, MIN(MAX_CHAN_VOLUME, vol));
-            c->volume = (uint8_t)vol;
-            if (vol == 0 || vol == MAX_CHAN_VOLUME)
+            c->volume += c->env.up ? 1 : -1;
+            if (c->volume == 0 || c->volume == MAX_CHAN_VOLUME)
                 c->env.locked = true;
+            c->volume = MAX(0, MIN(MAX_CHAN_VOLUME, c->volume));
         }
     }
 
