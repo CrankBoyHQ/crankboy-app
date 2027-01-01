@@ -5091,6 +5091,8 @@ __section__(".rare") void gb_reset(gb_s* gb, bool cgb_mode)
         __gb_write_full(gb, 0xFF3E, 0xDA);
         __gb_write_full(gb, 0xFF3F, 0x48);
 
+        audio_init_post_boot_dmg(&gb->audio);
+
         gb->gb_reg.LCDC = 0x91;
         gb->gb_reg.STAT =
             0x85;  // Mode reads VBlank (quirk), actual PPU is HBlank - corrects within a few lines

@@ -616,17 +616,18 @@ __attribute__((always_inline)) static inline bool update_freq(
     chan* c, uint32_t* pos, int sample_rate
 )
 {
-    uint32_t inc = c->freq_inc - *pos;
-    c->freq_counter += inc;
+    int32_t inc = (int32_t)c->freq_inc - (int32_t)*pos;
+    int32_t fc = (int32_t)c->freq_counter + inc;
 
-    if (c->freq_counter > sample_rate)
+    if (fc > sample_rate)
     {
-        *pos = c->freq_inc - (c->freq_counter - sample_rate);
+        *pos = (uint32_t)((int32_t)c->freq_inc - (fc - sample_rate));
         c->freq_counter = 0;
         return true;
     }
     else
     {
+        c->freq_counter = (uint32_t)fc;
         *pos = c->freq_inc;
         return false;
     }
@@ -1348,6 +1349,11 @@ __apu_write void audio_write(
             {
                 chans[i].len_enabled = 0;
                 chans[i].powered = 0;
+                if (i < 2)
+                {
+                    chans[i].square.duty_counter = 0;
+                    chans[i].val = 0;
+                }
                 if (i < 3)
                 {
                     chans[i].freq = 0;
@@ -1698,6 +1704,57 @@ void audio_reset(audio_data* audio)
     }
 }
 
+/* Convert an event's absolute cycle within the frame to the phase progress
+ * (in freq_counter units) since the start of sample sample_pos. */
+static inline __attribute__((always_inline)) uint32_t
+square_event_units(uint32_t apu_count, uint32_t inc, int sample_rate, uint32_t sample_pos)
+{
+    uint64_t q = (uint64_t)apu_count * (uint64_t)inc * (uint32_t)sample_rate;
+    uint64_t units = (q + (uint64_t)(DMG_CLOCK_FREQ_U / 2)) / (uint64_t)DMG_CLOCK_FREQ_U;
+    uint64_t base = (uint64_t)sample_pos * inc;
+    if (units <= base)
+        return 0;
+    units -= base;
+    if (units >= inc)
+        units = inc - 1;
+    return (uint32_t)units;
+}
+
+/* Advance a square channel's period divider/duty state by phase units
+ * without producing samples (used to align a write to its exact cycle
+ * within the output sample). */
+static inline __attribute__((always_inline)) void square_advance_units(
+    chan* c, uint32_t units, int sample_rate
+)
+{
+    if (!c->enabled || !c->powered || units == 0 || c->freq_inc == 0)
+        return;
+    int32_t fc = (int32_t)c->freq_counter + (int32_t)units;
+    while (fc > sample_rate)
+    {
+        fc -= sample_rate;
+        c->square.duty_counter = (c->square.duty_counter + 1) & 7;
+        c->val = (c->square.duty & (1 << c->square.duty_counter)) ? VOL_INIT_MAX : 0;
+    }
+    c->freq_counter = (uint32_t)fc;
+}
+
+void audio_init_post_boot_dmg(audio_data* audio)
+{
+    chan* c = &audio->chans[0];
+    /* Boot chime retained CH1 state: running, DAC on, volume 0, duty counter
+     * 2, PWM latch low, divider 0x7F9 counting toward 0x7FF, reload 0x7C1. */
+    c->enabled = true;
+    c->powered = true;
+    c->volume = 0;
+    c->square.duty_counter = 2;
+    c->val = 0;
+    c->freq = 0x7C1;
+    c->freq_inc = 0;
+    int sr = get_audio_sample_rate();
+    c->freq_counter = (uint32_t)(((uint64_t)(252 - 22) * (uint32_t)sr) / 252u);
+}
+
 /* Samples until the next 512 Hz tick, from the DIV-APU clock (DIV + div_count). */
 static uint16_t apu_div_substep_samples(const audio_data* audio, int sample_rate)
 {
@@ -1715,12 +1772,26 @@ static uint16_t apu_div_substep_samples(const audio_data* audio, int sample_rate
     return (uint16_t)samples;
 }
 
+/* Seed the accurate-replay working copy from the live APU state. */
+static void replay_seed_from_live(audio_data* live)
+{
+    gb_s* const lgb = (gb_s*)((uint8_t*)live - offsetof(gb_s, audio));
+    memcpy(&s_replay_gb.audio, live, sizeof(s_replay_gb.audio));
+    memcpy(s_replay_gb.hram + 0x10, audio_mem(live), 0x30);
+    memcpy(s_replay_wave, s_replay_gb.hram + 0x30, sizeof(s_replay_wave));
+    s_replay_gb.is_cgb_mode = lgb->is_cgb_mode;
+    s_replay_gb.cgb_fast_mode_active = lgb->cgb_fast_mode_active;
+    s_replay_gb_valid = true;
+    s_replay_checkpoint.valid = false;
+}
+
 void audio_start_recording(audio_data* audio)
 {
     s_apu_recording = true;
 
     s_apu_tick_rem_accum = 0;
     s_apu_tick_left = apu_div_substep_samples(audio, get_audio_sample_rate());
+    replay_seed_from_live(audio);
 }
 
 void audio_reset_replay_state(audio_data* audio)
@@ -1735,11 +1806,9 @@ void audio_reset_replay_state(audio_data* audio)
     s_apu_replay_overflow = false;
     s_apu_pending_frames = 0;
     s_wave_render_src = NULL;
-    memcpy(
-        s_replay_wave, audio_mem(audio) + (0xFF30 - AUDIO_ADDR_COMPENSATION), sizeof(s_replay_wave)
-    );
     s_apu_recording = false;
     s_replay_checkpoint.valid = false;
+    replay_seed_from_live(audio);
 }
 
 // completely disables audio subsystem, important for multithreading reasons
@@ -2279,6 +2348,7 @@ __shell static int replay_event_span(
         }
     }
 
+    uint8_t pending_duty[2] = {0xFF, 0xFF};
     int resume_idx = span_end;  // first un-applied event, or span_end if all consumed
     for (int i = span_start; i < span_end; i++)
     {
@@ -2302,11 +2372,31 @@ __shell static int replay_event_span(
 
         if (seg > 0)
         {
-            render_samples(
-                audio, left + offset, right + offset, seg, ch3_gain ? ch3_gain + offset : NULL,
-                sq_gain[0] ? sq_gain[0] + offset : NULL, sq_gain[1] ? sq_gain[1] + offset : NULL
-            );
-            offset += seg;
+            if (pending_duty[0] != 0xFF || pending_duty[1] != 0xFF)
+            {
+                render_samples(
+                    audio, left + offset, right + offset, 1, ch3_gain ? ch3_gain + offset : NULL,
+                    sq_gain[0] ? sq_gain[0] + offset : NULL, sq_gain[1] ? sq_gain[1] + offset : NULL
+                );
+                offset++;
+                seg--;
+                for (int dch = 0; dch < 2; dch++)
+                {
+                    if (pending_duty[dch] != 0xFF)
+                    {
+                        audio->chans[dch].square.duty = pending_duty[dch];
+                        pending_duty[dch] = 0xFF;
+                    }
+                }
+            }
+            if (seg > 0)
+            {
+                render_samples(
+                    audio, left + offset, right + offset, seg, ch3_gain ? ch3_gain + offset : NULL,
+                    sq_gain[0] ? sq_gain[0] + offset : NULL, sq_gain[1] ? sq_gain[1] + offset : NULL
+                );
+                offset += seg;
+            }
         }
 
         if (s_apu_events[i].addr == APU_TICK_ADDR)
@@ -2321,7 +2411,60 @@ __shell static int replay_event_span(
         s_apu_next_tick_dist = apu_next_tick_dist(i, span_end);
         s_apu_tick_at_write = i > 0 && s_apu_events[i - 1].addr == APU_TICK_ADDR &&
                               s_apu_events[i - 1].apu_count == s_apu_events[i].apu_count;
+        uint16_t sq_trig_addr = s_apu_events[i].addr;
+        uint8_t sq_trig_val = s_apu_events[i].val;
+        bool sq_trig = (sq_trig_addr == 0xFF14 || sq_trig_addr == 0xFF19) && (sq_trig_val & 0x80);
+        chan* sq_c = sq_trig ? &audio->chans[sq_trig_addr == 0xFF14 ? 0 : 1] : NULL;
+        uint32_t sq_pos = (uint32_t)(start_offset + offset);
+        uint32_t sq_count = s_apu_events[i].apu_count;
+        bool sq_enabling = false;
+        if (sq_trig)
+        {
+            sq_enabling = !(sq_c->enabled && sq_c->powered);
+            if (sq_c->freq_inc)
+            {
+                uint32_t units = square_event_units(sq_count, sq_c->freq_inc, sample_rate, sq_pos);
+                square_advance_units(sq_c, units, sample_rate);
+            }
+        }
+        int defer_ch = -1;
+        uint8_t defer_old_duty = 0;
+        if (!sq_trig && (sq_trig_addr == 0xFF11 || sq_trig_addr == 0xFF16))
+        {
+            int dch = sq_trig_addr == 0xFF11 ? 0 : 1;
+            chan* dc = &audio->chans[dch];
+            if (dc->enabled && dc->powered && dc->freq_inc)
+            {
+                uint32_t units = square_event_units(sq_count, dc->freq_inc, sample_rate, sq_pos);
+                int32_t fc = (int32_t)dc->freq_counter + (int32_t)units;
+                if (fc > sample_rate)
+                {
+                    defer_ch = dch;
+                    defer_old_duty = dc->square.duty;
+                }
+            }
+        }
         audio_write(audio, s_apu_events[i].addr, s_apu_events[i].val, s_apu_events[i].apu_count);
+        if (defer_ch >= 0)
+        {
+            chan* dc = &audio->chans[defer_ch];
+            pending_duty[defer_ch] = dc->square.duty;
+            dc->square.duty = defer_old_duty;
+        }
+        if (sq_trig && sq_c->enabled && sq_c->powered)
+        {
+            uint32_t sq_freq = DMG_CLOCK_FREQ_U / ((2048 - sq_c->freq) << 5);
+            uint32_t inc = sq_freq * 8;
+            sq_c->freq_inc = inc;
+            uint32_t delay_units = square_event_units(sq_count, inc, sample_rate, sq_pos);
+            if (sq_enabling)
+            {
+                uint64_t eq = (uint64_t)4 * inc * (uint32_t)sample_rate;
+                delay_units += (uint32_t)((eq + (uint64_t)(DMG_CLOCK_FREQ_U / 2)) /
+                                          (uint64_t)DMG_CLOCK_FREQ_U);
+            }
+            sq_c->freq_counter = (uint32_t)(-(int32_t)delay_units);
+        }
 
         // NR52 power-on: restore the phase captured at emulation time.
         if (s_apu_events[i].addr == 0xFF26 && (s_apu_events[i].val & 0x80) &&
@@ -2343,11 +2486,31 @@ __shell static int replay_event_span(
     int rem = frame_samples - offset;
     if (rem > 0)
     {
-        render_samples(
-            audio, left + offset, right + offset, rem, ch3_gain ? ch3_gain + offset : NULL,
-            sq_gain[0] ? sq_gain[0] + offset : NULL, sq_gain[1] ? sq_gain[1] + offset : NULL
-        );
-        offset += rem;
+        if (pending_duty[0] != 0xFF || pending_duty[1] != 0xFF)
+        {
+            render_samples(
+                audio, left + offset, right + offset, 1, ch3_gain ? ch3_gain + offset : NULL,
+                sq_gain[0] ? sq_gain[0] + offset : NULL, sq_gain[1] ? sq_gain[1] + offset : NULL
+            );
+            offset++;
+            rem--;
+            for (int dch = 0; dch < 2; dch++)
+            {
+                if (pending_duty[dch] != 0xFF)
+                {
+                    audio->chans[dch].square.duty = pending_duty[dch];
+                    pending_duty[dch] = 0xFF;
+                }
+            }
+        }
+        if (rem > 0)
+        {
+            render_samples(
+                audio, left + offset, right + offset, rem, ch3_gain ? ch3_gain + offset : NULL,
+                sq_gain[0] ? sq_gain[0] + offset : NULL, sq_gain[1] ? sq_gain[1] + offset : NULL
+            );
+            offset += rem;
+        }
     }
 
     return resume_idx;
@@ -2362,17 +2525,8 @@ __shell void audio_generate_accurate(
     if (preferences_uncap_fps == 0)
     {
         if (!s_replay_gb_valid)
-        {
-            gb_s* const lgb = (gb_s*)((uint8_t*)live - offsetof(gb_s, audio));
-            memcpy(&s_replay_gb.audio, live, sizeof(s_replay_gb.audio));
-            memcpy(s_replay_gb.hram + 0x10, audio_mem(live), 0x30);
-            memcpy(s_replay_wave, s_replay_gb.hram + 0x30, sizeof(s_replay_wave));
-            s_replay_gb.is_cgb_mode = lgb->is_cgb_mode;
-            s_replay_gb.cgb_fast_mode_active = lgb->cgb_fast_mode_active;
-            s_apu_recording = true;
-            s_replay_gb_valid = true;
-            s_replay_checkpoint.valid = false;
-        }
+            replay_seed_from_live(live);
+        s_apu_recording = true;
         gb_s* const rgb = &s_replay_gb;
         rgb->cpu_reg.pc = ((gb_s*)((uint8_t*)live - offsetof(gb_s, audio)))->cpu_reg.pc;
         audio = &rgb->audio;
@@ -2380,6 +2534,18 @@ __shell void audio_generate_accurate(
     else
     {
         audio = live;
+    }
+
+    if (preferences_uncap_fps == 0 && s_apu_event_count == 0 && s_apu_resume_event < 0)
+    {
+        for (int i = 0; i < len; i++)
+        {
+            left[i] = 0;
+            if (left != right)
+                right[i] = 0;
+        }
+        s_replay_active = false;
+        return;
     }
 
     if (s_apu_event_count)

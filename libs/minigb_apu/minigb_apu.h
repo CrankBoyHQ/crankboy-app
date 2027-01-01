@@ -80,6 +80,9 @@ __apu_write void audio_write(
 /* Reset APU state and zero the audio registers. */
 void audio_reset(audio_data* audio);
 
+/* DMG post-boot ROM retained channel state (skip-BIOS boot). */
+void audio_init_post_boot_dmg(audio_data* audio);
+
 void audio_start_recording(audio_data* audio);
 
 /* Debug: skip rendering per channel (bit0=CH1,1=CH2,2=CH3,
