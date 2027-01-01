@@ -395,10 +395,11 @@ __shell void audio_div_apu_tick(audio_data* audio, uint32_t tick_time)
                 continue;
             }
 
-            c->volume += c->env.up ? 1 : -1;
-            if (c->volume == 0 || c->volume == MAX_CHAN_VOLUME)
+            int vol = (int)c->volume + (c->env.up ? 1 : -1);
+            vol = MAX(0, MIN(MAX_CHAN_VOLUME, vol));
+            c->volume = (uint8_t)vol;
+            if (vol == 0 || vol == MAX_CHAN_VOLUME)
                 c->env.locked = true;
-            c->volume = MAX(0, MIN(MAX_CHAN_VOLUME, c->volume));
         }
     }
 
@@ -1744,6 +1745,10 @@ void audio_init_post_boot_dmg(audio_data* audio)
     c->enabled = true;
     c->powered = true;
     c->volume = 0;
+    c->env.locked = true;
+    c->env.should_lock = true;
+    c->env.clock = false;
+    c->env_pending = false;
     c->square.duty_counter = 2;
     c->val = 0;
     c->freq = 0x7C1;
