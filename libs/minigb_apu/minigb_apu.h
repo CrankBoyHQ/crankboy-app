@@ -138,7 +138,3 @@ __shell int audio_replay_pending_frames(void);
 /* Record an emulated frame's end in the write-event stream (accurate mode).
  * Called by the CPU core at the end of gb_run_frame. */
 __shell void audio_note_frame_end(audio_data* audio, uint32_t apu_count);
-
-unsigned audio_get_state_size(void);
-void audio_state_save(void* buff);
-void audio_state_load(const void* buff);
