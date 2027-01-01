@@ -1653,8 +1653,6 @@ void audio_reset(audio_data* audio)
 
     memset(chans, 0, 4 * sizeof(chan));
     audio->ch1_sweep_off_pending = false;
-    chans[2].wave.sample = 0;
-    chans[0].square.duty_counter = 0;
     chans[0].freq_counter = 0x7F9;
     chans[0].powered = 1;
     chans[3].noise.lfsr_reg = 0x7FFF;
