@@ -1860,54 +1860,97 @@ __attribute__((always_inline)) static inline void replicate_samples_interpolated
 }
 
 #if TARGET_PLAYDATE
+static inline __attribute__((always_inline)) int32_t clamp16_i32(int32_t v)
+{
+    if (v > INT16_MAX)
+        v = INT16_MAX;
+    if (v < INT16_MIN)
+        v = INT16_MIN;
+    return v;
+}
+
 __attribute__((always_inline)) static inline void high_pass_filter_fixed(
     int16_t* left, int16_t* right, int len, audio_data* audio, int16_t charge_factor_q15
 )
 {
     int32_t cap_l = audio->capacitor_l;
-    int32_t cap_r = audio->capacitor_r;
-    bool stereo = left != right;
+    if (left == right)
+    {
+        if (len > 0)
+        {
+            int i = 0;
+            do
+            {
+                int32_t in_l = left[i];
+                int32_t out_l = clamp16_i32(in_l - (int16_t)(cap_l >> 15));
+                cap_l = (in_l << 15) - out_l * charge_factor_q15;
+                left[i] = (int16_t)out_l;
+                i++;
+            } while (i < len);
+        }
+        audio->capacitor_l = cap_l;
+        audio->capacitor_r = cap_l;
+        return;
+    }
 
+    int32_t cap_r = audio->capacitor_r;
     for (int i = 0; i < len; i++)
     {
         int32_t in_l = left[i];
-        int32_t in_r = stereo ? right[i] : in_l;
-        int32_t out_l = in_l - (int16_t)(cap_l >> 15);
-        int32_t out_r = in_r - (int16_t)(cap_r >> 15);
-
-        if (out_l > INT16_MAX)
-            out_l = INT16_MAX;
-        if (out_l < INT16_MIN)
-            out_l = INT16_MIN;
-        if (out_r > INT16_MAX)
-            out_r = INT16_MAX;
-        if (out_r < INT16_MIN)
-            out_r = INT16_MIN;
-
+        int32_t in_r = right[i];
+        int32_t out_l = clamp16_i32(in_l - (int16_t)(cap_l >> 15));
+        int32_t out_r = clamp16_i32(in_r - (int16_t)(cap_r >> 15));
         cap_l = (in_l << 15) - out_l * charge_factor_q15;
         cap_r = (in_r << 15) - out_r * charge_factor_q15;
         left[i] = (int16_t)out_l;
-        if (stereo)
-            right[i] = (int16_t)out_r;
+        right[i] = (int16_t)out_r;
     }
     audio->capacitor_l = cap_l;
     audio->capacitor_r = cap_r;
 }
 #endif
 
+typedef uint32_t __attribute__((may_alias)) audio_u32_t;
+
+__attribute__((always_inline)) static inline void clear_audio_buffer(int16_t* buf, int len)
+{
+    int i = 0;
+    if (((uintptr_t)buf & 3u) && len > 0)
+    {
+        buf[0] = 0;
+        i = 1;
+    }
+    int words = (len - i) >> 1;
+    audio_u32_t* w = (audio_u32_t*)(buf + i);
+    audio_u32_t* p = w;
+    int blocks = words >> 2;
+    if (blocks)
+    {
+        do
+        {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+            p[3] = 0;
+            p += 4;
+        } while (--blocks);
+    }
+    for (int j = words & ~3; j < words; j++)
+        w[j] = 0;
+    i += words * 2;
+    if (i < len)
+        buf[i] = 0;
+}
+
 /* Clear both audio buffers (mono or stereo). */
 __attribute__((always_inline)) static inline void clear_audio_buffers(
     int16_t* left, int16_t* right, int len
 )
 {
-    volatile int16_t* vl = left;
-    for (int i = 0; i < len; i++)
-        vl[i] = 0;
+    clear_audio_buffer(left, len);
     if (left != right)
     {
-        volatile int16_t* vr = right;
-        for (int i = 0; i < len; i++)
-            vr[i] = 0;
+        clear_audio_buffer(right, len);
     }
 }
 
